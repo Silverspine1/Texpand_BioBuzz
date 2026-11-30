@@ -43,7 +43,7 @@ public class ShooterTuning {
     // Flywheel: power = kF * targetRPM + kP * error + integral(kI * error)
     // Encoder on a motor: 28 ticks per MOTOR rev, the wheel turns 29/24 faster, so 28 x 24/29 = 23.172 ticks per WHEEL rev.
     // Check: full power with no load should read about 7000-7500 wheel rpm.
-    public static double flywheelTicksPerRev = 22.5;
+    public static double flywheelTicksPerRev = 20.5;
     public static double flywheelKF = 0.00014;
     public static double flywheelKP = 0.001;
     public static double flywheelKI = 0.0006;

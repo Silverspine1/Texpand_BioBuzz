@@ -22,8 +22,8 @@ public class SetTurretAngle {
     private final Sensor encoder;
     private final Sink output_;
 
-    private double minPosition = -140;
-    private double maxPosition = 140;
+    private double minPosition = -160;
+    private double maxPosition = 200;
 
     private double maxVelocity = 180;
     private double maxAcceleration = 1000;

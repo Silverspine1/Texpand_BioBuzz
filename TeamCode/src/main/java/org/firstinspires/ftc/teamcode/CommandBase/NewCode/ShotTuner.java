@@ -157,7 +157,6 @@ public class ShotTuner extends OpModeEX {
             odometry.setPose(ShooterTuning.startXcm, ShooterTuning.startYcm, ShooterTuning.startHeadingDeg);
             status = "pose set";
         }
-        if (!lastGamepad1.b && currentGamepad1.b) ShotControlTuning.gateProtect = !ShotControlTuning.gateProtect;
         if (CAMPAIGN_ON) {
             if (!lastGamepad1.y && currentGamepad1.y) campaign.skip();
             if (!lastGamepad1.x && currentGamepad1.x) campaign.back();
@@ -165,7 +164,6 @@ public class ShotTuner extends OpModeEX {
         boolean slip = CAMPAIGN_ON && campaign.isSlip();
         shooterController.forceRpm = slip ? ShotCampaign.SLIP_RPM : 0.0;
         shooterController.forceHoodDeg = slip ? ShotCampaign.SLIP_HOOD_DEG : Double.NaN;
-        overrideNow = gamepad1.a || slip;          // the slip shot's rpm is not the solve's: the gate would refuse it
 
         // ---- feed: the gate's decision held against the driver's trigger ----
         boolean applicable = ShotControlTuning.gateHoldsFire && shooterController.reducedActive && r.hasModel();
@@ -196,6 +194,14 @@ public class ShotTuner extends OpModeEX {
             status = "goal side: " + ShotControlTuning.cycleGoalSide() + "  (gamepad2 START saves)";
         }
         if (!lastGamepad1.start && currentGamepad1.start) status = ShotControlTuning.saveAll();
+        if (!lastGamepad1.b && currentGamepad1.b) {
+            IntakeHardware.Flower = true;
+        }
+
+        if (!lastGamepad1.a && currentGamepad1.a) {
+            IntakeHardware.Flower = false;
+        }
+
 
         telemetryBlock(r, now, applicable);
         dash.update();

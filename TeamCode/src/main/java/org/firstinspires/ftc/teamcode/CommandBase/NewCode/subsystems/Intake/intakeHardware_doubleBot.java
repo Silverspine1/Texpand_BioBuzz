@@ -89,7 +89,9 @@ import dev.weaponboy.nexus_command_base.Subsystem.SubSystem;
           middleSensor1 = getOpMode().hardwareMap.get(DigitalChannel.class, "middleSensor1");
           middleSensor2 = getOpMode().hardwareMap.get(DigitalChannel.class, "middleSensor2");
           centerSensor1 = getOpMode().hardwareMap.get(DigitalChannel.class, "centerSensor1");
-          IMotorB.setDirection(DcMotorSimple.Direction.REVERSE);
+          IMotorB.setDirection(DcMotorSimple.Direction.FORWARD);
+          IMotorF.setDirection(DcMotorSimple.Direction.REVERSE);
+
 //
 //
           frontSensor1.setMode(DigitalChannel.Mode.INPUT);
@@ -136,7 +138,7 @@ import dev.weaponboy.nexus_command_base.Subsystem.SubSystem;
           if (Flower){
               FServo.setPosition(0);
           }else{
-              FServo.setPosition(140);
+              FServo.setPosition(200);
           }
           Count = count;
 
@@ -150,7 +152,7 @@ import dev.weaponboy.nexus_command_base.Subsystem.SubSystem;
 
               case intaking:
                   if (minblock.milliseconds() > 30 ) {
-                      SBServo.setPosition(50);
+                      SBServo.setPosition(43.5);
                   }
                   if (IntakingDrection==1){
                       //front
@@ -185,7 +187,7 @@ import dev.weaponboy.nexus_command_base.Subsystem.SubSystem;
                   break;
 
               case ejecting:
-                  SBServo.setPosition(50);
+                  SBServo.setPosition(43.5);
 
                   if (IntakingDrection==1){
                       //front
@@ -209,7 +211,7 @@ import dev.weaponboy.nexus_command_base.Subsystem.SubSystem;
                   //open
                   //continue
                   //transfer
-                  SBServo.setPosition(0);
+                  SBServo.setPosition(20);
 
                       //front
                       ITMFcurrentPower = -1;
