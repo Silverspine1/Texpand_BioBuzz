@@ -23,21 +23,24 @@ import java.util.Locale;
 import java.util.Properties;
 
 /*
- * Turret driven by the two Axon servos in SET-POSITION mode, handing the shaft from one to the other at each
- * servo's dead zone (see DualServoWrap): both servos run together, and one is switched off only while it is out
- * of range (or about to be) and the other is still in range. Separate from the normal turret code: it does not touch SetTurretAngle,
- * ShooterController or the saved tune. The Axon encoder (turretEncoder) still gives the real turret angle for
- * the in-position gate and all error numbers; the servos' own boards do the motion control.
+ * Turret driven by the two Axon servos in SET-POSITION mode (see DualServoWrap): both servos run together, and one
+ * is switched off only while it is out of range (or about to be) and the other is still in range. Separate from the
+ * normal turret code: it does not touch SetTurretAngle, ShooterController or the saved tune.
  *
- * Before use:
- *  - Program BOTH servos in the Axon programmer: set-position mode, range ~355, lost signal = RELEASE. The servo
- *    that is switched off at the wrap-over must let go, or it fights the one still driving.
- *  - Point the turret straight forward, then INIT (encoder zeroes at START too; left bumper re-zeroes).
- *  - Mount the servos so their dead zones are ~15 deg apart (calibration prints the real value).
+ * The Axon encoder (turretEncoder) is powered through its servo, so it goes dead while that servo's PWM is off.
+ * While it is dead the turret position is taken to be the commanded point (no feedback); it is re-synced from the
+ * real reading a moment after both servos are on again. Two encoders would remove this.
  *
- * Gamepad 1:  A calibrate (turret swings up to ~90 deg each way)  X set-position test  Y tracking test
- *             B stop (both servos off, turret free)  left bumper: this is turret 0.
- * The turret is free (both PWMs off) until a test is started. STOP also switches both off.
+ * Setting up:
+ *  - Program BOTH servos in the Axon programmer: set-position mode, range ~355, lost signal = RELEASE.
+ *  - INIT drives both servos to the mounting position (servo 2 shifted by servo2OffsetDeg) and holds them there.
+ *    Put the turret in its middle, fit both horns, then press A.
+ *  - A: swings both servos together (mid, +, -, mid), measures direction and range from the encoder, works out
+ *    where each servo's zero and dead zone sit, saves it, and makes the turret's middle angle 0.
+ *
+ * Gamepad 1:  A calibrate (turret swings about 40 deg each way)   X set-position test   Y tracking test
+ *             B stop the test and hold here   D-pad up: back to the mounting position   left bumper: this is turret 0
+ * STOP switches both servos off.
  */
 @TeleOp(name = "Turret Dual Servo Test", group = "Tuning")
 public class TurretDualServoTest extends OpMode {
@@ -45,7 +48,7 @@ public class TurretDualServoTest extends OpMode {
     private static final String CAL_FILE = "turret_dual_servo.properties";
     private static final String LOG_FILE = "turret_dual_servo_log.csv";
     private static final int LOG_MAX_LINES = 40000;
-    private static final double CAL_STEP_POS = 0.25;      // 0.5 -> 0.75
+    private static final double CAL_SWING = 0.25;         // mid, mid+0.25, mid-0.25, mid
     private static final int CAL_SAMPLES = 12;
 
     private enum Mode {IDLE, CALIBRATE, STEPS, TRACK}
@@ -54,14 +57,23 @@ public class TurretDualServoTest extends OpMode {
     private final DualServoWrap wrap = new DualServoWrap();
     private AxonEncoder encoder;
     private List<LynxModule> hubs;
-    private String wakeStatus = "";
 
     private Mode mode = Mode.IDLE;
     private boolean calibrated = false;
-    private String calStatus = "none: press A";
+    private String calStatus = "none: fit the horns at the mounting position, then press A";
+    /** Idle drives the mounting position (true) or holds where the turret is (false, needs calibration). */
+    private boolean holdMount = true;
 
     // Raw frame of the encoder at turret 0.
     private double r0;
+
+    // Encoder power: it is dead while the servo that carries it has PWM off.
+    private double loopNow;
+    private double lastLossTime = -10;
+    private boolean wasDead = false;
+    private boolean encoderDead = false;
+    /** Where the shaft is taken to be while the encoder is dead (raw frame): the point last commanded. */
+    private double estRaw;
 
     private boolean lastA, lastB, lastX, lastY, lastLB, lastUp;
     private double modeStart;
@@ -73,13 +85,11 @@ public class TurretDualServoTest extends OpMode {
     private double errAfterHandoff;
 
     // Calibration state
-    private int calServo, calPhase;
+    private int calPhase;
     private double calPhaseStart, calStillSince;
-    private double calRaw1, calFirst, calSum;
+    private double calFirst, calSum;
     private int calSampleCount;
-    private final double[] calZero = new double[2];
-    private final double[] calDir = new double[2];
-    private final double[] calRange = new double[2];
+    private final double[] calRaw = new double[4];
 
     // Step test state
     private double[] steps = {0};
@@ -109,41 +119,26 @@ public class TurretDualServoTest extends OpMode {
         }
         encoder = new AxonEncoder();
         encoder.init(hardwareMap, "turretEncoder");
-        wakeServoPower();
         loadCalibration();
-        log.append("t,mode,target,carrot,actual,err,on1,pos1,on2,pos2,handoffs,gate\n");
-        telemetry.addLine("Turret straight forward now. Both servos programmed: set-position, lost signal = release.");
+        // Any position command powers the servo port 5 V (and so the encoder). Mounting position, held from now on.
+        driveMount();
+        zeroHere();
+        log.append("t,mode,target,carrot,actual,err,on1,pos1,on2,pos2,encoderDead,handoffs,gate\n");
+        telemetry.addLine("Servos are at the mounting position. Turret to its middle, fit the horns, then START and press A.");
         telemetry.addData("calibration", calStatus);
         telemetry.update();
     }
 
-    /**
-     * The Axon's analog encoder is powered from the servo port, and the hub's servo 5 V (shared by ports 4 and 5)
-     * only comes on after a servo has been given a position. So give both servos one short position command, then
-     * switch their PWM off again (the 5 V stays on, the servos let go). The pulse can nudge a servo toward
-     * wakePosition for a moment. The reading before and after shows whether the encoder woke up.
-     */
-    private void wakeServoPower() {
+    @Override
+    public void init_loop() {
+        // Keep the servos commanded (and the encoder powered) while waiting for START.
         for (LynxModule hub : hubs) hub.clearBulkCache();
-        double before = encoder.getVoltage();
-        for (ServoImplEx s : servos) {
-            s.setPosition(TurretDualServoTuning.wakePosition);
-            s.setPwmEnable();
-        }
-        try {
-            Thread.sleep((long) (TurretDualServoTuning.wakeMillis));
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-        for (LynxModule hub : hubs) hub.clearBulkCache();
-        double after = encoder.getVoltage();
-        for (ServoImplEx s : servos) s.setPwmDisable();
-        for (LynxModule hub : hubs) hub.clearBulkCache();
-        double later = encoder.getVoltage();
-        wakeStatus = String.format(Locale.US, "encoder %.3f V before, %.3f V with PWM on, %.3f V after PWM off -> %s",
-                before, after, later, later > 0.05 ? "encoder powered with PWM off" : (after > 0.05 ? "encoder DIES when PWM is off" : "NO encoder signal even with PWM on"));
-        encoder.zeroHere();
-        r0 = encoder.getRawDegrees();
+        loopNow = getRuntime();
+        driveMount();
+        telemetry.addData("servos", "mounting position: servo 1 %.3f, servo 2 %.3f", mountPos(0), mountPos(1));
+        telemetry.addData("encoder raw / volts", "%.1f deg / %.3f V", encoder.getRawDegrees(), encoder.getVoltage());
+        telemetry.addData("calibration", calStatus);
+        telemetry.update();
     }
 
     @Override
@@ -154,20 +149,45 @@ public class TurretDualServoTest extends OpMode {
     private void zeroHere() {
         encoder.zeroHere();
         r0 = encoder.getRawDegrees();
+        estRaw = r0;
+    }
+
+    // ---- mounting position -------------------------------------------------------------------------------
+
+    private double mountPos(int servo) {
+        double p = TurretDualServoTuning.midPosition;
+        if (servo == 1) p += TurretDualServoTuning.servo2OffsetDeg / TurretDualServoTuning.assumedRangeDeg;
+        return p;
+    }
+
+    private void driveMount() {
+        setServos(true, mountPos(0), true, mountPos(1));
     }
 
     @Override
     public void loop() {
         for (LynxModule hub : hubs) hub.clearBulkCache();
         double now = getRuntime();
-        encoder.UpdatePosition();
+        loopNow = now;
         applyTuning();
 
+        // Encoder: live only if its servo has had PWM on for a moment. While dead, don't read it.
+        encoderDead = now - lastLossTime < TurretDualServoTuning.encoderRecoverSeconds;
+        if (encoderDead) {
+            wasDead = true;
+        } else {
+            if (wasDead) {
+                encoder.resyncNearest(estRaw - r0, r0);
+                wasDead = false;
+            }
+            encoder.UpdatePosition();
+        }
+
         boolean a = gamepad1.a, b = gamepad1.b, x = gamepad1.x, y = gamepad1.y, lb = gamepad1.left_bumper;
+        boolean up = gamepad1.dpad_up;
         if (b && !lastB) stopAll();
-        if (lb && !lastLB && mode == Mode.IDLE) zeroHere();
-        if (gamepad1.dpad_up && !lastUp && mode == Mode.IDLE) wakeServoPower();
-        lastUp = gamepad1.dpad_up;
+        if (lb && !lastLB && mode == Mode.IDLE && !encoderDead) zeroHere();
+        if (up && !lastUp && mode == Mode.IDLE) holdMount = true;
         if (a && !lastA && mode == Mode.IDLE) startCalibration(now);
         if (x && !lastX && mode == Mode.IDLE && requireCalibration()) startSteps(now);
         if (y && !lastY && mode == Mode.IDLE && requireCalibration()) startTrack(now);
@@ -176,8 +196,9 @@ public class TurretDualServoTest extends OpMode {
         lastX = x;
         lastY = y;
         lastLB = lb;
+        lastUp = up;
 
-        double actual = encoder.getTurretAngle();
+        double actual = actualTurret();
         switch (mode) {
             case CALIBRATE:
                 stepCalibration(now);
@@ -193,7 +214,7 @@ public class TurretDualServoTest extends OpMode {
         }
 
         if (mode == Mode.STEPS || mode == Mode.TRACK) {
-            driveToward(now, actual);
+            driveToward(now);
         } else if (mode == Mode.IDLE) {
             idle();
         }
@@ -218,8 +239,13 @@ public class TurretDualServoTest extends OpMode {
         return AxonEncoder.TURRET_DIRECTION * (raw - r0) / encoder.getGearRatio();
     }
 
+    /** Where the shaft is: the encoder, or the commanded point while the encoder is dead. */
     private double actualRaw() {
-        return r0 + encoder.getTotalPosition();
+        return encoderDead ? estRaw : r0 + encoder.getTotalPosition();
+    }
+
+    private double actualTurret() {
+        return toTurret(actualRaw());
     }
 
     private void applyTuning() {
@@ -230,8 +256,16 @@ public class TurretDualServoTest extends OpMode {
 
     // ---- servo power -------------------------------------------------------------------------------------
 
+    private boolean killsEncoder(boolean on0, boolean on1) {
+        int e = TurretDualServoTuning.encoderServo;
+        if (e == 1) return !on0;
+        if (e == 2) return !on1;
+        return !on0 || !on1;
+    }
+
     /** Servos going off are switched off before any come on, so a handoff never has a moment of both fighting. */
     private void setServos(boolean on0, double pos0, boolean on1, double pos1) {
+        if (killsEncoder(on0, on1)) lastLossTime = loopNow;
         if (!on0) servos[0].setPwmDisable();
         if (!on1) servos[1].setPwmDisable();
         if (on0) {
@@ -244,11 +278,6 @@ public class TurretDualServoTest extends OpMode {
         }
     }
 
-    /** One servo on, the other off (calibration). */
-    private void drive(int servo, double position) {
-        setServos(servo == 0, position, servo == 1, position);
-    }
-
     private void disableAll() {
         setServos(false, 0, false, 0);
     }
@@ -256,20 +285,28 @@ public class TurretDualServoTest extends OpMode {
     private void stopAll() {
         mode = Mode.IDLE;
         wrap.reset();
-        if (!TurretDualServoTuning.idleHold) disableAll();
+        holdMount = !calibrated;
     }
 
     /**
-     * Between tests: with idleHold the turret is held where it is (each servo in range commanded to its own present
-     * position), which keeps the servos powered and so keeps the encoder alive. Without calibration there is no
-     * mapping, so nothing is written.
+     * Between tests: drive the mounting position until calibrated; after that hold where the turret is (each servo
+     * in range commanded to its own present position). With idleHold off both servos are switched off instead,
+     * which also kills the encoder.
      */
     private void idle() {
-        if (!TurretDualServoTuning.idleHold || !calibrated) return;
+        if (!TurretDualServoTuning.idleHold) {
+            disableAll();
+            return;
+        }
+        if (holdMount || !calibrated) {
+            driveMount();
+            return;
+        }
         double q = actualRaw();
         DualServoWrap.Plan hold = wrap.plan(q, q);
         if (hold.count() == 0) return;
         setServos(hold.on[0], hold.position[0], hold.on[1], hold.position[1]);
+        estRaw = q;
     }
 
     private boolean requireCalibration() {
@@ -281,19 +318,23 @@ public class TurretDualServoTest extends OpMode {
 
     private void startCalibration(double now) {
         mode = Mode.CALIBRATE;
-        calServo = 0;
         calPhase = 0;
         calPhaseStart = now;
         calStillSince = -1;
         calSampleCount = 0;
         calStatus = "running";
-        drive(0, 0.5);
+    }
+
+    /** Commanded base position for the phase: mid, mid + swing, mid - swing, mid. */
+    private double calBase(int phase) {
+        double mid = TurretDualServoTuning.midPosition;
+        return phase == 1 ? mid + CAL_SWING : phase == 2 ? mid - CAL_SWING : mid;
     }
 
     private void stepCalibration(double now) {
-        // Phase 0/2 settle at 0.5 / 0.75; phase 1/3 would be reached by the same code, so one counter does both.
-        double position = calPhase == 0 ? 0.5 : 0.5 + CAL_STEP_POS;
-        drive(calServo, position);
+        double base = calBase(calPhase);
+        double shift2 = TurretDualServoTuning.servo2OffsetDeg / TurretDualServoTuning.assumedRangeDeg;
+        setServos(true, base, true, base + shift2);
 
         boolean still = Math.abs(encoder.getVelocity()) < TurretDualServoTuning.calStillTurretDegPerSec;
         if (!still) calStillSince = -1;
@@ -305,14 +346,12 @@ public class TurretDualServoTest extends OpMode {
             return;
         }
         if (!settled) {
-            failCalibration(String.format(Locale.US, "servo %d never came to rest (still moving at %.0f turret deg/s; turret blocked, the other servo is holding, or the servo is not in set-position mode). Raw encoder %.1f",
-                    calServo + 1, encoder.getVelocity(), encoder.getRawDegrees()));
+            failCalibration(String.format(Locale.US, "phase %d never came to rest (still moving at %.0f turret deg/s; turret blocked, a horn is not fitted, or a servo is not in set-position mode). Raw encoder %.1f",
+                    calPhase + 1, encoder.getVelocity(), encoder.getRawDegrees()));
             return;
         }
 
-        // Read the encoder's absolute angle directly (average of a few loops). The running total in AxonEncoder is
-        // not used here: it drops or mis-signs a fast move of more than 90 shaft deg between two loops, which
-        // shows up as a 0 or 360 deg 'move'.
+        // Absolute encoder angle averaged over a few loops (not the running total, which mis-signs fast moves).
         if (calSampleCount == 0) {
             calFirst = encoder.getRawDegrees();
             calSum = 0;
@@ -321,54 +360,61 @@ public class TurretDualServoTest extends OpMode {
         }
         calSampleCount++;
         if (calSampleCount < CAL_SAMPLES) return;
-        double raw = DualServoWrap.wrap360(calFirst + calSum / (CAL_SAMPLES - 1));
+        calRaw[calPhase] = DualServoWrap.wrap360(calFirst + calSum / (CAL_SAMPLES - 1));
         calSampleCount = 0;
-        if (calPhase == 0) {
-            calRaw1 = raw;
-            calPhase = 1;
+
+        if (calPhase < 3) {
+            calPhase++;
             calPhaseStart = now;
             calStillSince = -1;
             return;
         }
+        finishCalibration();
+    }
 
+    private void finishCalibration() {
+        double mid = calRaw[0];
+        double plus = DualServoWrap.wrap180(calRaw[1] - mid);
+        double minus = DualServoWrap.wrap180(calRaw[2] - mid);
+        double back = DualServoWrap.wrap180(calRaw[3] - mid);
+        String readings = String.format(Locale.US, "encoder: mid %.1f, +0.25 -> %+.1f, -0.25 -> %+.1f, back at mid %+.1f deg", mid, plus, minus, back);
 
-        double diff = DualServoWrap.wrap180(raw - calRaw1);
-        double range = Math.abs(diff) / CAL_STEP_POS;
-        if (range < 250 || range > 365) {
-            failCalibration(String.format(Locale.US, "servo %d: encoder read %.1f at position 0.50 and %.1f at 0.75 = %.1f deg moved (expected about %.0f). %s",
-                    calServo + 1, calRaw1, raw, diff, 0.25 * 355,
-                    Math.abs(diff) < 5 ? "The shaft did not move: servo not in set-position mode, no PWM, or the other servo is holding the turret."
-                            : "It moved, but by the wrong amount: wrong PWM range, a hard stop, or the encoder is not on this servo's shaft."));
+        double expected = CAL_SWING * TurretDualServoTuning.assumedRangeDeg;
+        if (Math.abs(plus) < 5 && Math.abs(minus) < 5) {
+            failCalibration(readings + ". The shaft did not move: servos not in set-position mode, horns not fitted, or the encoder is not on a servo that is driven.");
             return;
         }
-        calDir[calServo] = diff > 0 ? 1 : -1;
-        calRange[calServo] = range;
-        calZero[calServo] = calRaw1 - calDir[calServo] * 0.5 * range;
-
-        if (calServo == 0) {
-            calServo = 1;
-            calPhase = 0;
-            calPhaseStart = now;
-            calStillSince = -1;
+        if (plus * minus >= 0) {
+            failCalibration(readings + ". The two swings went the same way: the servos fight each other (one is reversed relative to the other) or a hard stop was hit.");
+            return;
+        }
+        double range = (Math.abs(plus) + Math.abs(minus)) / 2.0 / CAL_SWING;
+        if (range < 250 || range > 365 || Math.abs(Math.abs(plus) - Math.abs(minus)) > 0.2 * expected || Math.abs(back) > 3) {
+            failCalibration(String.format(Locale.US, "%s. Expected about +-%.0f deg each way and a return to mid (range %.0f). Wrong PWM range, a hard stop, or slipping gears.", readings, expected, range));
             return;
         }
 
+        double dir = plus > 0 ? 1 : -1;
+        double rawZero0 = mid - dir * TurretDualServoTuning.midPosition * range;
+        double rawZero1 = mid - dir * mountPos(1) * range;
         for (int i = 0; i < 2; i++) {
-            wrap.rawZero[i] = DualServoWrap.wrap360(calZero[i]);
-            wrap.dir[i] = calDir[i];
-            wrap.range[i] = calRange[i];
+            wrap.dir[i] = dir;
+            wrap.range[i] = range;
         }
+        wrap.rawZero[0] = DualServoWrap.wrap360(rawZero0);
+        wrap.rawZero[1] = DualServoWrap.wrap360(rawZero1);
         calibrated = true;
         mode = Mode.IDLE;
         wrap.reset();
-        if (!TurretDualServoTuning.idleHold) disableAll();
+        holdMount = false;
         saveCalibration();
-        calStatus = describeCalibration();
+        zeroHere();                       // the turret is at its middle: that is angle 0 from here
+        calStatus = describeCalibration() + ". " + readings;
     }
 
     private void failCalibration(String why) {
-        if (!TurretDualServoTuning.idleHold) disableAll();
         mode = Mode.IDLE;
+        holdMount = true;
         calStatus = "FAILED: " + why;
     }
 
@@ -376,8 +422,7 @@ public class TurretDualServoTest extends OpMode {
         applyTuning();
         double sep = wrap.deadZoneSeparation();
         String warn = sep > wrap.requiredSeparation() ? "" : String.format(Locale.US, "  WARNING dead zones too close (need > %.1f)", wrap.requiredSeparation());
-        return String.format(Locale.US, "range %.0f/%.0f deg, dir %+.0f/%+.0f, dead zones %.1f deg apart%s",
-                wrap.range[0], wrap.range[1], wrap.dir[0], wrap.dir[1], sep, warn);
+        return String.format(Locale.US, "range %.0f deg, dir %+.0f, dead zones %.1f deg apart%s", wrap.range[0], wrap.dir[0], sep, warn);
     }
 
     private void saveCalibration() {
@@ -406,7 +451,8 @@ public class TurretDualServoTest extends OpMode {
                 wrap.range[i] = Double.parseDouble(p.getProperty("range" + i));
             }
             calibrated = true;
-            calStatus = "loaded: " + describeCalibration() + " (the servo mounting must not have changed since)";
+            holdMount = true;
+            calStatus = "loaded: " + describeCalibration() + " (valid only if the horns have not been moved since; press A after refitting them)";
         } catch (Exception e) {
             calibrated = false;
             calStatus = "saved file unreadable: press A";
@@ -430,9 +476,10 @@ public class TurretDualServoTest extends OpMode {
         stepIndex = -1;
         stepResults.clear();
         wrap.reset();
+        holdMount = false;
         mode = Mode.STEPS;
         modeStart = now;
-        nextStep(now, encoder.getTurretAngle());
+        nextStep(now, actualTurret());
     }
 
     private void nextStep(double now, double actual) {
@@ -457,9 +504,9 @@ public class TurretDualServoTest extends OpMode {
             if ((stepInSince >= 0 && now - stepInSince >= TurretDualServoTuning.stepSettleSeconds) || timedOut) {
                 stepSettled = true;
                 double overshoot = dir == 0 ? 0 : dir * (stepPeak - targetTurret);
-                stepResults.add(String.format(Locale.US, "%.0f->%.0f  %s %.2fs  overshoot %.1f  final err %.2f",
+                stepResults.add(String.format(Locale.US, "%.0f->%.0f  %s %.2fs  overshoot %.1f  final err %.2f%s",
                         stepFrom, targetTurret, timedOut ? "TIMEOUT" : "settled", stepInSince >= 0 ? stepInSince - stepStart : now - stepStart,
-                        Math.max(0, overshoot), err));
+                        Math.max(0, overshoot), err, encoderDead ? "  (encoder dead: not measured)" : ""));
                 while (stepResults.size() > 6) stepResults.remove(0);
                 stepStart = now;      // dwell timer
             }
@@ -470,6 +517,7 @@ public class TurretDualServoTest extends OpMode {
 
     private void startTrack(double now) {
         wrap.reset();
+        holdMount = false;
         mode = Mode.TRACK;
         modeStart = now;
         trackStart = now + 1.0;       // first second not scored
@@ -478,7 +526,7 @@ public class TurretDualServoTest extends OpMode {
         trackN = 0;
         handoffs = 0;
         errAfterHandoff = 0;
-        targetTurret = encoder.getTurretAngle();
+        targetTurret = actualTurret();
     }
 
     private void stepTrack(double now, double actual) {
@@ -492,7 +540,8 @@ public class TurretDualServoTest extends OpMode {
         }
         targetTurret = clampTurret(raw);
         double err = targetTurret - actual;
-        if (now >= trackStart) {
+        // While the encoder is dead the position is assumed, so that error is not a measurement.
+        if (now >= trackStart && !encoderDead) {
             trackSumSq += err * err;
             trackMax = Math.max(trackMax, Math.abs(err));
             trackN++;
@@ -508,7 +557,7 @@ public class TurretDualServoTest extends OpMode {
 
     // ---- set-position drive ------------------------------------------------------------------------------
 
-    private void driveToward(double now, double actualTurret) {
+    private void driveToward(double now) {
         plan = wrap.plan(actualRaw(), toRaw(targetTurret));
         carrotTurret = toTurret(plan.carrot);
         if (plan.count() == 0) {
@@ -521,26 +570,27 @@ public class TurretDualServoTest extends OpMode {
             lastHandoffTime = now;
         }
         setServos(plan.on[0], plan.position[0], plan.on[1], plan.position[1]);
+        estRaw = plan.carrot;      // taken as where the shaft will be, for the loops the encoder is dead
     }
 
     // ---- display and log ---------------------------------------------------------------------------------
 
     private void showTelemetry(double now, double actual) {
         telemetry.addData("mode", mode);
-        telemetry.addData("servo power-up", wakeStatus);
-        telemetry.addData("encoder raw / volts", "%.1f deg / %.3f V", encoder.getRawDegrees(), encoder.getVoltage());
         telemetry.addData("calibration", calStatus);
-        telemetry.addData("turret actual (encoder)", "%.2f deg  vel %.0f deg/s", actual, encoder.getVelocity());
+        telemetry.addData("encoder raw / volts", "%.1f deg / %.3f V%s", encoder.getRawDegrees(), encoder.getVoltage(),
+                encoderDead ? "   ENCODER OFF (a servo's PWM is off): position is assumed" : "");
+        telemetry.addData("turret actual", "%.2f deg%s", actual, encoderDead ? " (assumed = commanded point)" : " (encoder)");
         if (mode == Mode.STEPS || mode == Mode.TRACK) {
             double err = targetTurret - actual;
             telemetry.addData("target / error", "%.2f / %.2f deg", targetTurret, err);
-            telemetry.addData("IN POSITION (encoder gate)", Math.abs(err) <= TurretDualServoTuning.gateTolDeg);
+            telemetry.addData("IN POSITION (encoder gate)", encoderDead ? "unknown (encoder off)" : String.valueOf(Math.abs(err) <= TurretDualServoTuning.gateTolDeg));
             telemetry.addData("servo 1 / 2", "%s %.3f / %s %.3f", plan.on[0] ? "ON" : "off", plan.position[0], plan.on[1] ? "ON" : "off", plan.position[1]);
             telemetry.addData("commanded point (turret)", "%.2f deg", carrotTurret);
             telemetry.addData("servo on/off changes", handoffs);
         }
         if (mode == Mode.TRACK) {
-            telemetry.addData("tracking err rms / max", "%.2f / %.2f deg", trackN > 0 ? Math.sqrt(trackSumSq / trackN) : 0, trackMax);
+            telemetry.addData("tracking err rms / max (encoder on only)", "%.2f / %.2f deg", trackN > 0 ? Math.sqrt(trackSumSq / trackN) : 0, trackMax);
             telemetry.addData("worst err within 0.25 s of a handoff", "%.2f deg", errAfterHandoff);
             if (TurretDualServoTuning.trackSpin && !TurretDualServoTuning.continuous) {
                 telemetry.addLine("spin needs continuous = true, otherwise the target stops at the limit");
@@ -550,19 +600,18 @@ public class TurretDualServoTest extends OpMode {
             for (String s : stepResults) telemetry.addLine(s);
         }
         if (mode == Mode.CALIBRATE) {
-            telemetry.addData("calibrating servo", (calServo + 1) + " phase " + (calPhase + 1) + "/2, commanding " + (calPhase == 0 ? 0.5 : 0.5 + CAL_STEP_POS));
-            telemetry.addData("encoder raw / turret vel", "%.1f deg / %.1f deg/s", encoder.getRawDegrees(), encoder.getVelocity());
-            telemetry.addData("servo PWM on (1 / 2)", "%s / %s", servos[0].isPwmEnabled(), servos[1].isPwmEnabled());
+            telemetry.addData("calibrating", "phase %d/4, base position %.3f, settling %.1f s", calPhase + 1, calBase(calPhase), now - calPhaseStart);
         }
-        telemetry.addLine("A calibrate | X set-position steps | Y tracking | B stop (servos off) | LB turret 0");
+        telemetry.addLine("A calibrate | X set-position steps | Y tracking | B stop test, hold | D-pad up mounting position | LB turret 0");
         telemetry.update();
     }
 
     private void logLoop(double now, double actual) {
         if (mode == Mode.IDLE || logLines >= LOG_MAX_LINES) return;
-        log.append(String.format(Locale.US, "%.3f,%s,%.3f,%.3f,%.3f,%.3f,%d,%.4f,%d,%.4f,%d,%d\n",
+        log.append(String.format(Locale.US, "%.3f,%s,%.3f,%.3f,%.3f,%.3f,%d,%.4f,%d,%.4f,%d,%d,%d\n",
                 now, mode, targetTurret, carrotTurret, actual, targetTurret - actual,
-                plan.on[0] ? 1 : 0, plan.position[0], plan.on[1] ? 1 : 0, plan.position[1], handoffs, Math.abs(targetTurret - actual) <= TurretDualServoTuning.gateTolDeg ? 1 : 0));
+                plan.on[0] ? 1 : 0, plan.position[0], plan.on[1] ? 1 : 0, plan.position[1], encoderDead ? 1 : 0, handoffs,
+                !encoderDead && Math.abs(targetTurret - actual) <= TurretDualServoTuning.gateTolDeg ? 1 : 0));
         logLines++;
     }
 

@@ -33,11 +33,25 @@ public class TurretDualServoTuning {
     public static boolean trackSpin = false;
     public static double spinDegPerSec = 60.0;
 
-    /** Power-up pulse at init (and D-pad up): position and length. The servos twitch toward this position for a moment. */
-    public static double wakePosition = 0.5;
-    public static double wakeMillis = 100;
-    /** Between tests hold the turret where it is. false = both servos' PWM off, turret free (the servo 5 V stays on). */
-    public static boolean idleHold = false;
+    /**
+     * Mounting position: INIT drives both servos here (servo 2 shifted by servo2OffsetDeg) and holds. Put the turret in
+     * its middle, fit the horns, then press A. The shift is what puts the two dead zones servo2OffsetDeg apart.
+     */
+    public static double midPosition = 0.5;
+    public static double servo2OffsetDeg = 15.0;
+    /** Servo range assumed only to turn servo2OffsetDeg into a position shift. Calibration measures the real one. */
+    public static double assumedRangeDeg = 355.0;
+
+    /**
+     * The Axon encoder loses power when its servo's PWM is off. Which servo carries it: 1, 2, or 0 = not known (then
+     * the encoder counts as lost whenever either servo is off). While it is lost the turret position is taken to be
+     * the commanded point; the encoder is re-synced encoderRecoverSeconds after both are on again.
+     */
+    public static int encoderServo = 0;
+    public static double encoderRecoverSeconds = 0.06;
+
+    /** Between tests keep both servos on and holding (the encoder stays alive). false = PWM off, turret free, encoder dead. */
+    public static boolean idleHold = true;
 
     /** In-position gate threshold shown in telemetry (turret deg). */
     public static double gateTolDeg = 1.5;

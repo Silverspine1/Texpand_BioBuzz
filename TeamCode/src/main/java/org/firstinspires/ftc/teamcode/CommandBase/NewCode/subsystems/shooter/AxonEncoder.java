@@ -111,6 +111,23 @@ public class AxonEncoder implements SetTurretAngle.Sensor {
     public double getRawDegrees() {
         return encoder.getVoltage() / maxVoltage * 360;
     }
+    /**
+     * The encoder had no power (its servo's PWM was off) and its readings were garbage. Carry on from an estimated
+     * total (servo deg, same frame as getTotalPosition), taking only the angle mod 360 from the real reading: the
+     * new total is the one closest to the estimate that matches the reading. rawAtZero is getRawDegrees() at zero.
+     */
+    public void resyncNearest(double estimatedTotal, double rawAtZero) {
+        double e = getRawDegrees() - rawAtZero - estimatedTotal;
+        e -= 360.0 * Math.floor(e / 360.0);
+        if (e > 180) e -= 360;
+        totalPosition = estimatedTotal + e;
+        previousAngle = getPosition();
+        difference = 0;
+        degreesPerSecond = 0;
+        spikeSamples = 0;
+        veloTimer.reset();
+    }
+
     public double getGearRatio() {
         return gearRatio;
     }
