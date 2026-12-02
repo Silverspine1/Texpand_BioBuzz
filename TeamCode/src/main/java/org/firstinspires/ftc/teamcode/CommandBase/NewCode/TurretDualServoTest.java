@@ -1,5 +1,6 @@
 package org.firstinspires.ftc.teamcode.CommandBase.NewCode;
 
+import com.qualcomm.hardware.lynx.LynxModule;
 import com.qualcomm.robotcore.eventloop.opmode.OpMode;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 import com.qualcomm.robotcore.hardware.PwmControl;
@@ -52,6 +53,7 @@ public class TurretDualServoTest extends OpMode {
     private final ServoImplEx[] servos = new ServoImplEx[2];
     private final DualServoWrap wrap = new DualServoWrap();
     private AxonEncoder encoder;
+    private List<LynxModule> hubs;
 
     private Mode mode = Mode.IDLE;
     private boolean calibrated = false;
@@ -95,6 +97,10 @@ public class TurretDualServoTest extends OpMode {
 
     @Override
     public void init() {
+        // The team OpModes (OpModeEX) run the hubs in MANUAL bulk caching and clear the cache every loop. This OpMode
+        // does not extend OpModeEX, so it has to do the same, or the analog encoder read can stay stale between loops.
+        hubs = hardwareMap.getAll(LynxModule.class);
+        for (LynxModule hub : hubs) hub.setBulkCachingMode(LynxModule.BulkCachingMode.MANUAL);
         servos[0] = hardwareMap.get(ServoImplEx.class, "turretServo1");
         servos[1] = hardwareMap.get(ServoImplEx.class, "turretServo2");
         for (ServoImplEx s : servos) {
@@ -123,6 +129,7 @@ public class TurretDualServoTest extends OpMode {
 
     @Override
     public void loop() {
+        for (LynxModule hub : hubs) hub.clearBulkCache();
         double now = getRuntime();
         encoder.UpdatePosition();
         applyTuning();
