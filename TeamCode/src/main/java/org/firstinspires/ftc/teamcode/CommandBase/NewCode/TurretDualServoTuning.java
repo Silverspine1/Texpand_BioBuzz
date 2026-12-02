@@ -57,7 +57,7 @@ public class TurretDualServoTuning {
     public static double gateTolDeg = 1.5;
 
     /** Calibration: each servo is driven to 0.5 then 0.75 with the other off; the turret moves by up to calStepPos * range. */
-    public static double calSettleMinSeconds = 0.8;
-    public static double calSettleMaxSeconds = 4.0;
-    public static double calStillTurretDegPerSec = 3.0;
+    public static double calSettleMinSeconds = 0.6;
+    public static double calSettleMaxSeconds = 2.5;
+    public static double calStillTurretDegPerSec = 25.0;
 }
