@@ -111,6 +111,9 @@ public class AxonEncoder implements SetTurretAngle.Sensor {
     public double getRawDegrees() {
         return encoder.getVoltage() / maxVoltage * 360;
     }
+    public double getGearRatio() {
+        return gearRatio;
+    }
     public double getTotalPosition() {
         return totalPosition;
     }
