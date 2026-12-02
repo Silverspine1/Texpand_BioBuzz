@@ -45,6 +45,7 @@ public class TurretDualServoTest extends OpMode {
     private static final String LOG_FILE = "turret_dual_servo_log.csv";
     private static final int LOG_MAX_LINES = 40000;
     private static final double CAL_STEP_POS = 0.25;      // 0.5 -> 0.75
+    private static final int CAL_SAMPLES = 12;
 
     private enum Mode {IDLE, CALIBRATE, STEPS, TRACK}
 
@@ -71,7 +72,8 @@ public class TurretDualServoTest extends OpMode {
     // Calibration state
     private int calServo, calPhase;
     private double calPhaseStart, calStillSince;
-    private double calRaw1;
+    private double calRaw1, calFirst, calSum;
+    private int calSampleCount;
     private final double[] calZero = new double[2];
     private final double[] calDir = new double[2];
     private final double[] calRange = new double[2];
@@ -230,6 +232,7 @@ public class TurretDualServoTest extends OpMode {
         calPhase = 0;
         calPhaseStart = now;
         calStillSince = -1;
+        calSampleCount = 0;
         calStatus = "running";
         drive(0, 0.5);
     }
@@ -244,13 +247,29 @@ public class TurretDualServoTest extends OpMode {
         else if (calStillSince < 0) calStillSince = now;
         double elapsed = now - calPhaseStart;
         boolean settled = elapsed >= TurretDualServoTuning.calSettleMinSeconds && calStillSince >= 0 && now - calStillSince > 0.3;
-        if (!settled && elapsed < TurretDualServoTuning.calSettleMaxSeconds) return;
+        if (!settled && elapsed < TurretDualServoTuning.calSettleMaxSeconds) {
+            calSampleCount = 0;
+            return;
+        }
         if (!settled) {
-            failCalibration("servo " + (calServo + 1) + " never came to rest (turret blocked, or the other servo is holding)");
+            failCalibration(String.format(Locale.US, "servo %d never came to rest (still moving at %.0f turret deg/s; turret blocked, the other servo is holding, or the servo is not in set-position mode). Raw encoder %.1f",
+                    calServo + 1, encoder.getVelocity(), encoder.getRawDegrees()));
             return;
         }
 
-        double raw = actualRaw();
+        // Read the encoder's absolute angle directly (average of a few loops). The running total in AxonEncoder is
+        // not used here: it drops or mis-signs a fast move of more than 90 shaft deg between two loops, which
+        // shows up as a 0 or 360 deg 'move'.
+        if (calSampleCount == 0) {
+            calFirst = encoder.getRawDegrees();
+            calSum = 0;
+        } else {
+            calSum += DualServoWrap.wrap180(encoder.getRawDegrees() - calFirst);
+        }
+        calSampleCount++;
+        if (calSampleCount < CAL_SAMPLES) return;
+        double raw = DualServoWrap.wrap360(calFirst + calSum / (CAL_SAMPLES - 1));
+        calSampleCount = 0;
         if (calPhase == 0) {
             calRaw1 = raw;
             calPhase = 1;
@@ -259,11 +278,14 @@ public class TurretDualServoTest extends OpMode {
             return;
         }
 
-        double diff = raw - calRaw1;
+
+        double diff = DualServoWrap.wrap180(raw - calRaw1);
         double range = Math.abs(diff) / CAL_STEP_POS;
         if (range < 250 || range > 365) {
-            failCalibration(String.format(Locale.US, "servo %d moved %.0f deg for 0.25 of its range (range %.0f): wrong PWM range, blocked, or the encoder is not on this turret",
-                    calServo + 1, diff, range));
+            failCalibration(String.format(Locale.US, "servo %d: encoder read %.1f at position 0.50 and %.1f at 0.75 = %.1f deg moved (expected about %.0f). %s",
+                    calServo + 1, calRaw1, raw, diff, 0.25 * 355,
+                    Math.abs(diff) < 5 ? "The shaft did not move: servo not in set-position mode, no PWM, or the other servo is holding the turret."
+                            : "It moved, but by the wrong amount: wrong PWM range, a hard stop, or the encoder is not on this servo's shaft."));
             return;
         }
         calDir[calServo] = diff > 0 ? 1 : -1;
@@ -472,7 +494,9 @@ public class TurretDualServoTest extends OpMode {
             for (String s : stepResults) telemetry.addLine(s);
         }
         if (mode == Mode.CALIBRATE) {
-            telemetry.addData("calibrating servo", (calServo + 1) + " phase " + (calPhase + 1) + "/2");
+            telemetry.addData("calibrating servo", (calServo + 1) + " phase " + (calPhase + 1) + "/2, commanding " + (calPhase == 0 ? 0.5 : 0.5 + CAL_STEP_POS));
+            telemetry.addData("encoder raw / turret vel", "%.1f deg / %.1f deg/s", encoder.getRawDegrees(), encoder.getVelocity());
+            telemetry.addData("servo PWM on (1 / 2)", "%s / %s", servos[0].isPwmEnabled(), servos[1].isPwmEnabled());
         }
         telemetry.addLine("A calibrate | X set-position steps | Y tracking | B stop (servos off) | LB turret 0");
         telemetry.update();
