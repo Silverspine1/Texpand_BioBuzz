@@ -54,6 +54,7 @@ public class TurretDualServoTest extends OpMode {
     private final DualServoWrap wrap = new DualServoWrap();
     private AxonEncoder encoder;
     private List<LynxModule> hubs;
+    private String wakeStatus = "";
 
     private Mode mode = Mode.IDLE;
     private boolean calibrated = false;
@@ -62,7 +63,7 @@ public class TurretDualServoTest extends OpMode {
     // Raw frame of the encoder at turret 0.
     private double r0;
 
-    private boolean lastA, lastB, lastX, lastY, lastLB;
+    private boolean lastA, lastB, lastX, lastY, lastLB, lastUp;
     private double modeStart;
     private double targetTurret;
     private double carrotTurret;
@@ -105,16 +106,44 @@ public class TurretDualServoTest extends OpMode {
         servos[1] = hardwareMap.get(ServoImplEx.class, "turretServo2");
         for (ServoImplEx s : servos) {
             s.setPwmRange(new PwmControl.PwmRange(TurretDualServoTuning.pwmLowUs, TurretDualServoTuning.pwmHighUs));
-            s.setPwmDisable();
         }
         encoder = new AxonEncoder();
         encoder.init(hardwareMap, "turretEncoder");
-        zeroHere();
+        wakeServoPower();
         loadCalibration();
         log.append("t,mode,target,carrot,actual,err,on1,pos1,on2,pos2,handoffs,gate\n");
         telemetry.addLine("Turret straight forward now. Both servos programmed: set-position, lost signal = release.");
         telemetry.addData("calibration", calStatus);
         telemetry.update();
+    }
+
+    /**
+     * The Axon's analog encoder is powered from the servo port, and the hub's servo 5 V (shared by ports 4 and 5)
+     * only comes on after a servo has been given a position. So give both servos one short position command, then
+     * switch their PWM off again (the 5 V stays on, the servos let go). The pulse can nudge a servo toward
+     * wakePosition for a moment. The reading before and after shows whether the encoder woke up.
+     */
+    private void wakeServoPower() {
+        for (LynxModule hub : hubs) hub.clearBulkCache();
+        double before = encoder.getVoltage();
+        for (ServoImplEx s : servos) {
+            s.setPosition(TurretDualServoTuning.wakePosition);
+            s.setPwmEnable();
+        }
+        try {
+            Thread.sleep((long) (TurretDualServoTuning.wakeMillis));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        for (LynxModule hub : hubs) hub.clearBulkCache();
+        double after = encoder.getVoltage();
+        for (ServoImplEx s : servos) s.setPwmDisable();
+        for (LynxModule hub : hubs) hub.clearBulkCache();
+        double later = encoder.getVoltage();
+        wakeStatus = String.format(Locale.US, "encoder %.3f V before, %.3f V with PWM on, %.3f V after PWM off -> %s",
+                before, after, later, later > 0.05 ? "encoder powered with PWM off" : (after > 0.05 ? "encoder DIES when PWM is off" : "NO encoder signal even with PWM on"));
+        encoder.zeroHere();
+        r0 = encoder.getRawDegrees();
     }
 
     @Override
@@ -137,6 +166,8 @@ public class TurretDualServoTest extends OpMode {
         boolean a = gamepad1.a, b = gamepad1.b, x = gamepad1.x, y = gamepad1.y, lb = gamepad1.left_bumper;
         if (b && !lastB) stopAll();
         if (lb && !lastLB && mode == Mode.IDLE) zeroHere();
+        if (gamepad1.dpad_up && !lastUp && mode == Mode.IDLE) wakeServoPower();
+        lastUp = gamepad1.dpad_up;
         if (a && !lastA && mode == Mode.IDLE) startCalibration(now);
         if (x && !lastX && mode == Mode.IDLE && requireCalibration()) startSteps(now);
         if (y && !lastY && mode == Mode.IDLE && requireCalibration()) startTrack(now);
@@ -163,6 +194,8 @@ public class TurretDualServoTest extends OpMode {
 
         if (mode == Mode.STEPS || mode == Mode.TRACK) {
             driveToward(now, actual);
+        } else if (mode == Mode.IDLE) {
+            idle();
         }
         showTelemetry(now, actual);
         logLoop(now, actual);
@@ -221,9 +254,22 @@ public class TurretDualServoTest extends OpMode {
     }
 
     private void stopAll() {
-        disableAll();
         mode = Mode.IDLE;
         wrap.reset();
+        if (!TurretDualServoTuning.idleHold) disableAll();
+    }
+
+    /**
+     * Between tests: with idleHold the turret is held where it is (each servo in range commanded to its own present
+     * position), which keeps the servos powered and so keeps the encoder alive. Without calibration there is no
+     * mapping, so nothing is written.
+     */
+    private void idle() {
+        if (!TurretDualServoTuning.idleHold || !calibrated) return;
+        double q = actualRaw();
+        DualServoWrap.Plan hold = wrap.plan(q, q);
+        if (hold.count() == 0) return;
+        setServos(hold.on[0], hold.position[0], hold.on[1], hold.position[1]);
     }
 
     private boolean requireCalibration() {
@@ -313,14 +359,15 @@ public class TurretDualServoTest extends OpMode {
             wrap.range[i] = calRange[i];
         }
         calibrated = true;
-        disableAll();
         mode = Mode.IDLE;
+        wrap.reset();
+        if (!TurretDualServoTuning.idleHold) disableAll();
         saveCalibration();
         calStatus = describeCalibration();
     }
 
     private void failCalibration(String why) {
-        disableAll();
+        if (!TurretDualServoTuning.idleHold) disableAll();
         mode = Mode.IDLE;
         calStatus = "FAILED: " + why;
     }
@@ -480,6 +527,8 @@ public class TurretDualServoTest extends OpMode {
 
     private void showTelemetry(double now, double actual) {
         telemetry.addData("mode", mode);
+        telemetry.addData("servo power-up", wakeStatus);
+        telemetry.addData("encoder raw / volts", "%.1f deg / %.3f V", encoder.getRawDegrees(), encoder.getVoltage());
         telemetry.addData("calibration", calStatus);
         telemetry.addData("turret actual (encoder)", "%.2f deg  vel %.0f deg/s", actual, encoder.getVelocity());
         if (mode == Mode.STEPS || mode == Mode.TRACK) {

@@ -33,6 +33,12 @@ public class TurretDualServoTuning {
     public static boolean trackSpin = false;
     public static double spinDegPerSec = 60.0;
 
+    /** Power-up pulse at init (and D-pad up): position and length. The servos twitch toward this position for a moment. */
+    public static double wakePosition = 0.5;
+    public static double wakeMillis = 100;
+    /** Between tests hold the turret where it is. false = both servos' PWM off, turret free (the servo 5 V stays on). */
+    public static boolean idleHold = false;
+
     /** In-position gate threshold shown in telemetry (turret deg). */
     public static double gateTolDeg = 1.5;
 
