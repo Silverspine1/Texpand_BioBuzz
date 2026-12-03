@@ -109,6 +109,7 @@ public class TurretDualServoTest extends OpMode {
     private double calFirst, calSum;
     private int calSampleCount;
     private final double[] calRaw = new double[P_COUNT_MAX];
+    private final double[] calVolts = new double[P_COUNT_MAX];
     private int fitCarrier = -1;        // 0 or 1: the servo that carries the encoder, once known
     private double fitCorr, calDirV, calRangeV, calMidRaw;
     private int calCarrier;
@@ -502,6 +503,7 @@ public class TurretDualServoTest extends OpMode {
         calSampleCount++;
         if (calSampleCount < CAL_SAMPLES) return;
         calRaw[calPhase] = DualServoWrap.wrap360(calFirst + calSum / (CAL_SAMPLES - 1));
+        calVolts[calPhase] = encoder.getVoltage();
         calSampleCount = 0;
         logEvent(String.format(Locale.US, "CAL phase %d (%s): encoder %.2f deg after %.2f s (clean rest %b); sent %s/%s", calPhase, phaseName(calPhase), calRaw[calPhase],
                 elapsed, settled, sentOn[0] ? f(sentPos[0]) : "off", sentOn[1] ? f(sentPos[1]) : "off"));
@@ -534,8 +536,14 @@ public class TurretDualServoTest extends OpMode {
     private boolean evaluateSwing() {
         // Which servo carries the encoder: the one whose lone move the encoder could see.
         double idMove = 0.5 * calSwing() * TurretDualServoTuning.assumedRangeDeg;      // what a lone servo should move the shaft
-        boolean aliveA = Math.abs(DualServoWrap.wrap180(calRaw[P_ID1] - calRaw[P_MID0])) > 0.3 * idMove;
-        boolean aliveB = Math.abs(DualServoWrap.wrap180(calRaw[P_ID2] - calRaw[P_MID1])) > 0.3 * idMove;
+        // 'Alive' = the encoder read a sensible voltage with only that servo on AND saw the shaft move. A dead encoder
+        // reads 0.00 V, which is also a different angle from before, so movement alone is not enough (that mistake made
+        // servo 2 look like it never dies).
+        boolean aliveA = calVolts[P_ID1] >= 0.02 && Math.abs(DualServoWrap.wrap180(calRaw[P_ID1] - calRaw[P_MID0])) > 0.3 * idMove;
+        boolean aliveB = calVolts[P_ID2] >= 0.02 && Math.abs(DualServoWrap.wrap180(calRaw[P_ID2] - calRaw[P_MID1])) > 0.3 * idMove;
+        logEvent(String.format(Locale.US, "CAL encoder carrier test: servo 1 alone -> %.3f V, moved %.1f (alive %b); servo 2 alone -> %.3f V, moved %.1f (alive %b); a lone servo should move it about %.1f",
+                calVolts[P_ID1], DualServoWrap.wrap180(calRaw[P_ID1] - calRaw[P_MID0]), aliveA,
+                calVolts[P_ID2], DualServoWrap.wrap180(calRaw[P_ID2] - calRaw[P_MID1]), aliveB, idMove));
         calCarrier = aliveA && aliveB ? 3 : aliveA ? 1 : aliveB ? 2 : 0;
 
         double mid = calRaw[P_MID2];
@@ -563,6 +571,12 @@ public class TurretDualServoTest extends OpMode {
             return false;
         }
         calDirV = plus > 0 ? 1 : -1;
+        // The servos are programmed for about 355 deg; a larger measurement is noise or a fight between the servos, and
+        // believing it would hide the dead zone.
+        if (range > TurretDualServoTuning.assumedRangeDeg) {
+            logEvent(String.format(Locale.US, "CAL range measured %.1f, limited to the programmed %.1f", range, TurretDualServoTuning.assumedRangeDeg));
+            range = TurretDualServoTuning.assumedRangeDeg;
+        }
         calRangeV = range;
         calMidRaw = mid;
         fitCarrier = calCarrier == 1 ? 0 : calCarrier == 2 ? 1 : -1;
