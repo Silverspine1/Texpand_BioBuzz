@@ -76,6 +76,18 @@ public class TurretDualServoTuning {
      * below the command; the controller now learns that itself.
      */
     public static boolean learnBias = true;
+    /**
+     * Stick-slip control: ease the allowed command lead down while the shaft is stuck (sat still with the command 20-30
+     * deg ahead, then surged and skipped a gear), raise it slowly, cut it when the shaft surges.
+     */
+    public static boolean dynamicLead = false;
+    /** Learn and cancel the offset the lone servo (encoder's servo off) puts on the shaft (see DualServoController.learnLone). */
+    public static boolean learnLoneOffset = true;
+    public static double leashMinDeg = 6.0;
+    public static double leashFallDegPerSec = 150.0;
+    public static double leashRiseDegPerSec = 70.0;
+    public static double stallSpeedRatio = 0.35;
+    public static double burstSpeedRatio = 1.4;
     public static boolean learnServoModel = false;
     /** On a re-sync move the commanded point by the same error, so it keeps its lead over the real shaft. */
     public static boolean shiftCommandOnResync = false;

@@ -60,6 +60,30 @@ public class DualServoController {
      * other (the servos pull it back, a reverse jerk). Cancelling the offset in the command removes both.
      */
     public boolean learnBias = true;
+
+    /**
+     * The lone servo (the encoder's servo off) puts the shaft off the profile by a roughly constant amount (logs: 12-21 deg
+     * at every resync, the same sign whichever way the turret was going, while with both servos on it is about 0). It is
+     * learned from the resync errors after stretches the lone servo mostly drove and cancelled in the command while it
+     * drives alone (ramped in and out so the command does not jump).
+     */
+    public boolean learnLone = true;
+    public double loneGain = 0.5, loneCompMax = 45, loneRampSeconds = 0.12;
+    private double loneComp, loneRamp, loneResyncE;
+    private boolean loneResyncPending;
+
+    public double loneComp() {
+        return loneComp;
+    }
+
+    /** Ease the allowed command lead down while the shaft is stuck and cut it while the shaft surges (see step()). */
+    public boolean dynamicLead = false;
+    public double leashMin = 6, leashFall = 150, leashRise = 70, stallRatio = 0.35, burstRatio = 1.4;
+    private double leashDyn = -1;
+
+    public double leashDyn() {
+        return leashDyn < 0 ? leash : leashDyn;
+    }
     public double biasTimeSeconds = 12;
     public double biasMax = 40;
     /** Shaft lag per deg/s of travel used until the data separates it from the offset (negative: trails the command). */
@@ -257,6 +281,7 @@ public class DualServoController {
     private void propagate(double dt) {
         double before = actual;
         if (!learnModel) {
+            if (lone()) blindLoneSecs += dt;
             actual = cmd - deadLag;
         } else {
             double gap = cmd - actual;
@@ -372,6 +397,10 @@ public class DualServoController {
                     ev(now, String.format(java.util.Locale.US, "encoder BACK: reading %.1f vs estimated %.1f -> error %+.1f deg (confirmed over %d loops, %.3f s after power, blind %.3f s)",
                             reading, actual, e, confirmCount, now - poweredSince, blindSecs));
                     learnFromResync(now, e);
+                    if (learnLone && stepping && blindSecs > 0.1 && blindLoneSecs >= 0.6 * blindSecs) {
+                        loneResyncE = e;
+                        loneResyncPending = true;
+                    }
                     actual += e;
                     if (stepping && shiftCommandOnResync) pendingShift += e;
                     lastResyncErr = e;
@@ -472,10 +501,30 @@ public class DualServoController {
         // more than the leash ahead of the ESTIMATED shaft, which itself moves no faster than the lone servo has been
         // seen to manage. Otherwise the command runs away from a lone servo dragging the unpowered encoder servo (the
         // shaft lagged 11-29 deg in the logs) and the servo that comes back pulls it forward hard.
+        // Stick-slip: the logs show the shaft sitting still with the command 20-30 deg ahead of it (both servos pushing
+        // flat out), then breaking free and surging at 3x the target speed. That surge is what skips the gears. So while
+        // the shaft is stuck the allowed lead is eased down, and it is raised again slowly: the shaft breaks away at the
+        // smallest lead that moves it, not at the maximum. While it surges the lead is cut so the servos stop pushing.
+        if (leashDyn < 0) leashDyn = leash;
+        if (dynamicLead && !dead) {
+            double v = Math.abs(velocity), vt = Math.abs(cmdVel);
+            double lead = Math.abs(cmd - actual);
+            boolean wants = Math.abs(target - cmd) > 3 && vt > 20;
+            if (wants && v < stallRatio * vt && lead > 0.5 * leashDyn) leashDyn = Math.max(leashMin, leashDyn - leashFall * dt);
+            else if (v > burstRatio * Math.max(vt, 30) && lead > 8) leashDyn = Math.max(leashMin, Math.min(leashDyn, lead * 0.6));
+            else leashDyn = Math.min(leash, leashDyn + leashRise * dt);
+        } else if (!dynamicLead) {
+            leashDyn = leash;
+        }
+
         double rate = dead ? Math.min(slewRate, deadSlewRate) : slewRate;
         double stepMax = rate * rateScale * dt;
         double c = cmd + Math.max(-stepMax, Math.min(stepMax, target - cmd));
-        if (!dead || learnModel) {
+        if (dynamicLead && !dead) {
+            // here the lead limit may also pull the command back toward the shaft (never behind it)
+            c = Math.max(actual - leashDyn, Math.min(actual + leashDyn, c));
+            if ((target - actual) * (actual - c) > 0) c = actual;
+        } else if (!dead || learnModel) {
             // The leash only stops the command getting further ahead of the shaft; it never pulls it back by itself
             // (a re-sync shifts it by the re-sync error above, which keeps it on the same side of the shaft).
             double hi = Math.max(actual + leash, cmd), lo = Math.min(actual - leash, cmd);
@@ -495,7 +544,13 @@ public class DualServoController {
         // point (cmd) stays where the profile put it; only what is sent to the servos is shifted.
         double vNow = (c - cmd) / dt;
         cmdVel += 0.3 * (vNow - cmdVel);
-        double comp = learnBias ? -bias - biasK * cmdVel : 0;
+        if (loneResyncPending) {
+            loneComp = Math.max(-loneCompMax, Math.min(loneCompMax, loneComp - loneGain * loneResyncE));
+            loneResyncPending = false;
+            ev(now, String.format(java.util.Locale.US, "lone-servo offset: resync error %+.1f -> command correction while it drives alone now %+.1f deg", loneResyncE, loneComp));
+        }
+        loneRamp = lone() ? Math.min(1, loneRamp + dt / loneRampSeconds) : Math.max(0, loneRamp - dt / (0.6 * loneRampSeconds));
+        double comp = (learnBias ? -bias - biasK * cmdVel : 0) + (learnLone ? loneComp * loneRamp : 0);
         double cSent = c + comp;
         DualServoWrap.Plan p = wrap.plan(actual, cSent);
         cmd = p.carrot - comp;
