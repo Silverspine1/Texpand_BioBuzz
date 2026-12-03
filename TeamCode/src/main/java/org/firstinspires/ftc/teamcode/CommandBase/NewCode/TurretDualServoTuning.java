@@ -70,9 +70,15 @@ public class TurretDualServoTuning {
      * While the encoder is dead, estimate the shaft from the command using the servo lag learned while it was alive and
      * the lone-servo speed learned from earlier re-syncs (per direction). false = the old 'command minus the gap it had'.
      */
-    public static boolean learnServoModel = true;
+    /**
+     * Learn the constant offset and speed lag between the command and the shaft from the encoder, and send the servos
+     * the command that cancels them (see DualServoController.learnBias). Zero-trim hint: the logs show the shaft ~10 deg
+     * below the command; the controller now learns that itself.
+     */
+    public static boolean learnBias = true;
+    public static boolean learnServoModel = false;
     /** On a re-sync move the commanded point by the same error, so it keeps its lead over the real shaft. */
-    public static boolean shiftCommandOnResync = true;
+    public static boolean shiftCommandOnResync = false;
     /** A reading under this is a dead encoder (volts). */
     public static double encoderMinVolts = 0.05;
 
