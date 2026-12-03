@@ -74,6 +74,9 @@ public class TurretDualServoTest extends OpMode {
     private boolean encoderDead = false;
     /** Where the shaft is taken to be while the encoder is dead (raw frame): the point last commanded. */
     private double estRaw;
+    /** The point last commanded (raw frame). While the encoder is dead the estimate chases it at assumedShaftSpeed. */
+    private double lastCarrotRaw;
+    private double lastLoopTime;
 
     private boolean lastA, lastB, lastX, lastY, lastLB, lastUp, lastRB, lastDown;
     private static final double LIMIT_DEFAULT = 140.0;
@@ -151,6 +154,7 @@ public class TurretDualServoTest extends OpMode {
         encoder.zeroHere();
         r0 = encoder.getRawDegrees();
         estRaw = r0;
+        lastCarrotRaw = r0;
     }
 
     // ---- mounting position -------------------------------------------------------------------------------
@@ -174,7 +178,19 @@ public class TurretDualServoTest extends OpMode {
 
         // Encoder: live only if its servo has had PWM on for a moment. While dead, don't read it.
         encoderDead = now - lastLossTime < TurretDualServoTuning.encoderRecoverSeconds;
+        double dt = Math.max(0, Math.min(0.1, now - lastLoopTime));
+        lastLoopTime = now;
         if (encoderDead) {
+            // No feedback: the shaft is assumed to travel toward the last commanded point at a finite speed, not to
+            // arrive at once. Jumping straight to it would hand the shaft back to the other servo while it is still
+            // short of that servo's range.
+            double speed = TurretDualServoTuning.assumedShaftSpeedDegPerSec;
+            if (speed <= 0) {
+                estRaw = lastCarrotRaw;       // assume it is already where it was told to go
+            } else {
+                double step = speed * dt;
+                estRaw += Math.max(-step, Math.min(step, lastCarrotRaw - estRaw));
+            }
             wasDead = true;
         } else {
             if (wasDead) {
@@ -312,7 +328,7 @@ public class TurretDualServoTest extends OpMode {
         DualServoWrap.Plan hold = wrap.plan(q, q);
         if (hold.count() == 0) return;
         setServos(hold.on[0], hold.position[0], hold.on[1], hold.position[1]);
-        estRaw = q;
+        lastCarrotRaw = q;
     }
 
     private boolean requireCalibration() {
@@ -561,6 +577,9 @@ public class TurretDualServoTest extends OpMode {
     // ---- set-position drive ------------------------------------------------------------------------------
 
     private void driveToward(double now) {
+        // Encoder dead: no feedback to ramp against, so give the driving servo the target itself (clamped to its own
+        // range) instead of a step ahead of the shaft.
+        wrap.leash = encoderDead ? TurretDualServoTuning.deadLeashDeg : TurretDualServoTuning.leashDeg;
         plan = wrap.plan(actualRaw(), toRaw(targetTurret));
         carrotTurret = toTurret(plan.carrot);
         if (plan.count() == 0) {
@@ -573,7 +592,7 @@ public class TurretDualServoTest extends OpMode {
             lastHandoffTime = now;
         }
         setServos(plan.on[0], plan.position[0], plan.on[1], plan.position[1]);
-        estRaw = plan.carrot;      // taken as where the shaft will be, for the loops the encoder is dead
+        lastCarrotRaw = plan.carrot;      // the estimate chases this while the encoder is dead
     }
 
     // ---- display and log ---------------------------------------------------------------------------------
@@ -582,7 +601,7 @@ public class TurretDualServoTest extends OpMode {
         telemetry.addData("mode", mode);
         telemetry.addData("calibration", calStatus);
         telemetry.addData("encoder raw / volts", "%.1f deg / %.3f V%s", encoder.getRawDegrees(), encoder.getVoltage(),
-                encoderDead ? "   ENCODER OFF (a servo's PWM is off): position is assumed" : "");
+                encoderDead ? String.format(Locale.US, "   ENCODER OFF (a servo's PWM is off): position assumed, estimate %.0f chasing commanded %.0f (raw deg)", estRaw, lastCarrotRaw) : "");
         telemetry.addData("turret actual", "%.2f deg%s", actual, encoderDead ? " (assumed = commanded point)" : " (encoder)");
         if (mode == Mode.STEPS || mode == Mode.TRACK) {
             double err = targetTurret - actual;

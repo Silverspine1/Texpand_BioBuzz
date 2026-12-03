@@ -51,6 +51,10 @@ public class TurretDualServoTuning {
      */
     public static int encoderServo = 0;
     public static double encoderRecoverSeconds = 0.06;
+    /** How fast the shaft is assumed to move (shaft deg/s) while the encoder is dead. Too high hands back early; too low is slow. */
+    public static double assumedShaftSpeedDegPerSec = 0.0;
+    /** While the encoder is dead the driving servo is sent the target itself, up to this far from the assumed shaft (shaft deg). */
+    public static double deadLeashDeg = 1000.0;
 
     /** Between tests keep both servos on and holding (the encoder stays alive). false = PWM off, turret free, encoder dead. */
     public static boolean idleHold = true;
