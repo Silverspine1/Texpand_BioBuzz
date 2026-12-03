@@ -52,6 +52,17 @@ public class DualServoController {
     private double rateScale = 1.0;
     private int resyncs, refusals;
     private double lastResyncErr;
+    /** What happened this loop (encoder lost / back / refused / stuck); the caller drains and logs it. */
+    public final java.util.ArrayList<String> events = new java.util.ArrayList<>();
+
+    private void ev(double now, String s) {
+        if (events.size() < 50) events.add(String.format(java.util.Locale.US, "%.3f %s", now, s));
+    }
+
+    /** Seconds since the last PWM pattern that cut the encoder's power. */
+    public double secondsSinceLoss(double now) {
+        return now - lastLoss;
+    }
 
     public static class Out {
         public final boolean[] on = new boolean[2];
@@ -130,9 +141,13 @@ public class DualServoController {
         boolean live = volts >= minVolts;
         // Alive but the signal has gone: the encoder lost power for a reason the PWM pattern did not predict (for
         // instance encoderServo is set wrong). Treat it as a power loss.
-        if (!dead && !live) lastLoss = now;
+        if (!dead && !live) {
+            lastLoss = now;
+            ev(now, "ENCODER SIGNAL GONE while believed alive (volts " + String.format(java.util.Locale.US, "%.3f", volts) + "): treated as a power loss");
+        }
         boolean powered = live && now - lastLoss >= recoverSeconds;
         if (!powered) {
+            if (!dead) ev(now, "encoder OFF (no power / signal), assuming the shaft is at the commanded point " + String.format(java.util.Locale.US, "%.1f", cmd));
             dead = true;
             confirmCount = 0;
             poweredSince = -1;
@@ -148,6 +163,7 @@ public class DualServoController {
             boolean plausible = Math.abs(e) <= plausibleDeg || now - poweredSince > giveUpSeconds;
             if (confirmCount >= confirmLoops) {
                 if (plausible) {
+                    ev(now, String.format(java.util.Locale.US, "encoder BACK: reading %.1f vs assumed %.1f -> error %+.1f deg (confirmed over %d loops)", reading, actual, e, confirmCount));
                     actual += e;
                     lastResyncErr = e;
                     dead = false;
@@ -155,12 +171,14 @@ public class DualServoController {
                     spikeCount = 0;
                     resyncs++;
                 } else {
+                    if (refusals < 1000) ev(now, String.format(java.util.Locale.US, "encoder reading REFUSED: %.1f vs assumed %.1f -> %+.1f deg is more than %.0f", reading, actual, e, plausibleDeg));
                     refusals++;
                 }
             }
         } else {
             double e = DualServoWrap.wrap180(reading - actual);
             if (Math.abs(e) > spikeDeg && spikeCount < 2) {
+                ev(now, String.format(java.util.Locale.US, "spike ignored: reading %.1f is %+.1f from %.1f", reading, e, actual));
                 spikeCount++;
             } else {
                 spikeCount = 0;
@@ -171,6 +189,7 @@ public class DualServoController {
             // the encoder is frozen. Either way the reading cannot be believed, so treat it as a loss of power.
             if (Math.abs(e) < 0.3 && Math.abs(cmd - actual) > 0.6 * leash) {
                 if (++stuckCount >= stuckLoops) {
+                    ev(now, String.format(java.util.Locale.US, "encoder STUCK: reading %.1f has not moved while the command %.1f is far ahead of %.1f", reading, cmd, actual));
                     lastLoss = now;
                     stuckCount = 0;
                 }
