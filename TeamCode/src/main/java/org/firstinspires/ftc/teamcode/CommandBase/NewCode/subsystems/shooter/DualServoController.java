@@ -28,6 +28,10 @@ public class DualServoController {
     public double slewRate = 300;
     /** Fastest the commanded point advances while the encoder is dead (shaft deg/s). */
     public double deadSlewRate = 150;
+    public double deadSlewMargin = 1.25;
+    /** Only a sweep slower than this (shaft deg/s) lifts the blind profile speed: a step move is not trusted to carry on. */
+    public double deadSlewMax = 250;
+    private double vAtLoss;
     /** Keep the encoder's servo on, holding the shaft, instead of switching it off when it can't carry the move. */
     public boolean followCarrier = true;
     /** The shaft moves this far (seconds of travel) between a command and the servo acting on it. */
@@ -67,7 +71,7 @@ public class DualServoController {
      * learned from the resync errors after stretches the lone servo mostly drove and cancelled in the command while it
      * drives alone (ramped in and out so the command does not jump).
      */
-    public boolean learnLone = true;
+    public boolean learnLone = false;
     public double loneGain = 0.5, loneCompMax = 45, loneRampSeconds = 0.12;
     private double loneComp, loneRamp, loneResyncE;
     private boolean loneResyncPending;
@@ -358,6 +362,7 @@ public class DualServoController {
                 deadLag = Math.max(-leash, Math.min(leash, cmd - actual));
                 ev(now, String.format(java.util.Locale.US, "encoder OFF (no power / signal) at %.1f, command %.1f: estimating the shaft position", actual, cmd));
                 blindStartEst = actual;
+                vAtLoss = Math.abs(cmdVel);
                 blindPredTravel = 0;
                 blindLoneSecs = 0;
                 blindLoneTravel = 0;
@@ -517,7 +522,9 @@ public class DualServoController {
             leashDyn = leash;
         }
 
-        double rate = dead ? Math.min(slewRate, deadSlewRate) : slewRate;
+        // The blind profile speed: deadSlewRate, but never slower than the speed the command was already moving at
+        // when the encoder went (times deadSlewMargin), so a faster sweep is not slowed down at every crossing.
+        double rate = dead ? Math.min(slewRate, Math.max(deadSlewRate, vAtLoss <= deadSlewMax ? deadSlewMargin * vAtLoss : 0)) : slewRate;
         double stepMax = rate * rateScale * dt;
         double c = cmd + Math.max(-stepMax, Math.min(stepMax, target - cmd));
         if (dynamicLead && !dead) {

@@ -42,7 +42,7 @@ public class TurretDualServoTuning {
     public static double deadSlewDegPerSec = 150.0;
     public static double switchGainDeg = 0.5;
     /** A servo that was off comes back only this far inside its range (capped by what the dead-zone spacing allows). */
-    public static double reenterMarginDeg = 15.0;
+    public static double reenterMarginDeg = 8.0;
 
     // ---- encoder power (it is powered through its servo)
     /**
@@ -52,7 +52,7 @@ public class TurretDualServoTuning {
      * (clamped there it would fight the other servo). false = the old behaviour (switch it off early).
      */
     public static boolean followCarrier = true;
-    public static double followLatencySeconds = 0.06;
+    public static double followLatencySeconds = 0.03;
     /** -1: use what calibration detected. 0: unknown (either servo off kills it), 1 or 2: that servo carries it, 3: never dies. */
     public static int encoderServo = -1;
     /**
@@ -60,7 +60,7 @@ public class TurretDualServoTuning {
      * voltage must move the way the estimate moves. The logs show the encoder reading correctly 13-36 ms after its PWM
      * is back; the old 0.15 s plus a check that failed whenever the shaft moved kept it blind 0.15-0.3 s longer.
      */
-    public static double encoderRecoverSeconds = 0.05;
+    public static double encoderRecoverSeconds = 0.04;
     public static double encoderConfirmTolDeg = 4.0;
     public static int encoderConfirmLoops = 3;
     public static double encoderPlausibleDeg = 45.0;
@@ -82,7 +82,7 @@ public class TurretDualServoTuning {
      */
     public static boolean dynamicLead = false;
     /** Learn and cancel the offset the lone servo (encoder's servo off) puts on the shaft (see DualServoController.learnLone). */
-    public static boolean learnLoneOffset = true;
+    public static boolean learnLoneOffset = false;
     public static double leashMinDeg = 6.0;
     public static double leashFallDegPerSec = 150.0;
     public static double leashRiseDegPerSec = 70.0;
