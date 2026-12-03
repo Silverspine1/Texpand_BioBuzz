@@ -38,9 +38,11 @@ public class TurretDualServoTuning {
     public static double slewDegPerSec = 300.0;
     /** Most the commanded point may lead the real shaft while the encoder is alive. If the shaft lags this far the rate is cut. */
     public static double leashDeg = 30.0;
+    /** Fastest the commanded point moves while the encoder is dead (shaft deg/s): about the 60 turret deg/s sweep. */
+    public static double deadSlewDegPerSec = 150.0;
     public static double switchGainDeg = 0.5;
     /** A servo that was off comes back only this far inside its range (capped by what the dead-zone spacing allows). */
-    public static double reenterMarginDeg = 30.0;
+    public static double reenterMarginDeg = 15.0;
 
     // ---- encoder power (it is powered through its servo)
     /** -1: use what calibration detected. 0: unknown (either servo off kills it), 1 or 2: that servo carries it, 3: never dies. */

@@ -290,6 +290,7 @@ public class TurretDualServoTest extends OpMode {
         wrap.margin = TurretDualServoTuning.marginDeg;
         wrap.switchGain = TurretDualServoTuning.switchGainDeg;
         ctl.slewRate = TurretDualServoTuning.slewDegPerSec;
+        ctl.deadSlewRate = TurretDualServoTuning.deadSlewDegPerSec;
         ctl.leash = TurretDualServoTuning.leashDeg;
         ctl.recoverSeconds = TurretDualServoTuning.encoderRecoverSeconds;
         ctl.minVolts = TurretDualServoTuning.encoderMinVolts;
