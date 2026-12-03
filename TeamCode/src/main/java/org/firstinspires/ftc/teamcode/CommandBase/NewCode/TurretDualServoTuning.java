@@ -45,13 +45,34 @@ public class TurretDualServoTuning {
     public static double reenterMarginDeg = 15.0;
 
     // ---- encoder power (it is powered through its servo)
+    /**
+     * The servo that carries the encoder stays ON, following the shaft, whenever it can't carry the move but is still
+     * inside its range. It only gains the last few degrees before its dead zone (the gap the command leads the shaft by),
+     * so the encoder is blind a little less; it is switched off before its follow point reaches the end of its range
+     * (clamped there it would fight the other servo). false = the old behaviour (switch it off early).
+     */
+    public static boolean followCarrier = true;
+    public static double followLatencySeconds = 0.06;
     /** -1: use what calibration detected. 0: unknown (either servo off kills it), 1 or 2: that servo carries it, 3: never dies. */
     public static int encoderServo = -1;
-    /** The encoder is not trusted until both servos have been on this long, then the readings must agree and be near the assumed position. */
-    public static double encoderRecoverSeconds = 0.15;
+    /**
+     * After the encoder's servo comes back on, readings are ignored for this long, then 3 consecutive ones with a real
+     * voltage must move the way the estimate moves. The logs show the encoder reading correctly 13-36 ms after its PWM
+     * is back; the old 0.15 s plus a check that failed whenever the shaft moved kept it blind 0.15-0.3 s longer.
+     */
+    public static double encoderRecoverSeconds = 0.05;
     public static double encoderConfirmTolDeg = 4.0;
     public static int encoderConfirmLoops = 3;
     public static double encoderPlausibleDeg = 45.0;
+    /** A consistent, powered reading further than encoderPlausibleDeg is believed anyway after this long (s). Was 1.5. */
+    public static double encoderGiveUpSeconds = 0.3;
+    /**
+     * While the encoder is dead, estimate the shaft from the command using the servo lag learned while it was alive and
+     * the lone-servo speed learned from earlier re-syncs (per direction). false = the old 'command minus the gap it had'.
+     */
+    public static boolean learnServoModel = true;
+    /** On a re-sync move the commanded point by the same error, so it keeps its lead over the real shaft. */
+    public static boolean shiftCommandOnResync = true;
     /** A reading under this is a dead encoder (volts). */
     public static double encoderMinVolts = 0.05;
 
