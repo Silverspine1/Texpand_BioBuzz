@@ -306,6 +306,13 @@ public class TurretDualServoTest extends OpMode {
         ctl.giveUpSeconds = TurretDualServoTuning.encoderGiveUpSeconds;
         ctl.learnModel = TurretDualServoTuning.learnServoModel;
         ctl.learnBias = TurretDualServoTuning.learnBias;
+        ctl.dynamicLead = TurretDualServoTuning.dynamicLead;
+        ctl.learnLone = TurretDualServoTuning.learnLoneOffset;
+        ctl.leashMin = TurretDualServoTuning.leashMinDeg;
+        ctl.leashFall = TurretDualServoTuning.leashFallDegPerSec;
+        ctl.leashRise = TurretDualServoTuning.leashRiseDegPerSec;
+        ctl.stallRatio = TurretDualServoTuning.stallSpeedRatio;
+        ctl.burstRatio = TurretDualServoTuning.burstSpeedRatio;
         ctl.shiftCommandOnResync = TurretDualServoTuning.shiftCommandOnResync;
         ctl.encoderServo = TurretDualServoTuning.encoderServo >= 0 ? TurretDualServoTuning.encoderServo : detectedCarrier;
         if (calibrated) {
@@ -843,6 +850,8 @@ public class TurretDualServoTest extends OpMode {
             telemetry.addData("servo on/off changes / biggest command step", "%d / %.1f shaft deg", handoffs, maxCommandStep);
         }
         telemetry.addData("encoder resyncs / refused / rate scale", "%d / %d / %.2f", ctl.resyncs(), ctl.refusals(), ctl.rateScale());
+        telemetry.addData("allowed command lead", "%.0f deg (eased down while the shaft is stuck)", ctl.leashDyn());
+        telemetry.addData("lone-servo offset cancelled", "%+.1f deg (learned from the encoder-return errors)", ctl.loneComp());
         telemetry.addData("learned offset / lag", "%+.1f deg / %.3f s (the command is shifted by these)", ctl.bias(), -ctl.biasK());
         telemetry.addData("log", "%s (%d lines)", logPath, logLines);
         telemetry.addData("last resync error", "%+.1f deg (the jump the assumed position hid; near 0 is good)", ctl.lastResyncErr());
@@ -902,7 +911,7 @@ public class TurretDualServoTest extends OpMode {
         // (empty 'spare' column) then the learned dead-reckoning model: servo lag (s) and lone-servo speed (deg/s), + / -
         sb.append(',').append(f(ctl.tau(0))).append(',').append(f(ctl.tau(1))).append(',');
         sb.append(f(Math.min(9999, ctl.loneSpeed(0)))).append(',').append(f(Math.min(9999, ctl.loneSpeed(1))));
-        sb.append(',').append(f(ctl.bias())).append(',').append(f(ctl.biasK()));
+        sb.append(',').append(f(ctl.bias())).append(',').append(f(ctl.biasK())).append(',').append(f(ctl.leashDyn())).append(',').append(f(ctl.loneComp()));
         logRaw(sb.toString());
         if (now - lastFlush > 0.5) {
             lastFlush = now;
@@ -921,7 +930,7 @@ public class TurretDualServoTest extends OpMode {
             logOut = new BufferedWriter(new FileWriter(file));
             logRaw("t,dt,mode,calPhase,idleState,targetTurret,targetRaw,actualTurret,ctlActualRaw,cmdRaw,encReading,volts,encDead,secSinceLoss,"
                     + "planPos1,planPos2,sentOn1,asked1,sent1,sentOn2,asked2,sent2,pwm1,pwm2,u1,u2,rateScale,resyncs,refused,resyncErr,handoffs,switched,fallback,spare,"
-                    + "tauPos,tauNeg,loneSpeedPos,loneSpeedNeg,bias,biasK");
+                    + "tauPos,tauNeg,loneSpeedPos,loneSpeedNeg,bias,biasK,leashDyn,loneComp");
         } catch (Exception e) {
             logOut = null;
             logPath = "LOG FAILED: " + e.getMessage();
