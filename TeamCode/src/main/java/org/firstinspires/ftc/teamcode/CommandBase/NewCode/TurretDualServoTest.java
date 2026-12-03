@@ -75,7 +75,8 @@ public class TurretDualServoTest extends OpMode {
     /** Where the shaft is taken to be while the encoder is dead (raw frame): the point last commanded. */
     private double estRaw;
 
-    private boolean lastA, lastB, lastX, lastY, lastLB, lastUp;
+    private boolean lastA, lastB, lastX, lastY, lastLB, lastUp, lastRB, lastDown;
+    private static final double LIMIT_DEFAULT = 140.0;
     private double modeStart;
     private double targetTurret;
     private double carrotTurret;
@@ -185,6 +186,11 @@ public class TurretDualServoTest extends OpMode {
 
         boolean a = gamepad1.a, b = gamepad1.b, x = gamepad1.x, y = gamepad1.y, lb = gamepad1.left_bumper;
         boolean up = gamepad1.dpad_up;
+        boolean rb = gamepad1.right_bumper, down = gamepad1.dpad_down;
+        if (rb && !lastRB) TurretDualServoTuning.limitDeg += TurretDualServoTuning.extendStepDeg;
+        if (down && !lastDown) TurretDualServoTuning.limitDeg = LIMIT_DEFAULT;
+        lastRB = rb;
+        lastDown = down;
         if (b && !lastB) stopAll();
         if (lb && !lastLB && mode == Mode.IDLE && !encoderDead) zeroHere();
         if (up && !lastUp && mode == Mode.IDLE) holdMount = true;
@@ -599,7 +605,13 @@ public class TurretDualServoTest extends OpMode {
         if (mode == Mode.CALIBRATE) {
             telemetry.addData("calibrating", "phase %d/4, base position %.3f, settling %.1f s", calPhase + 1, calBase(calPhase), now - calPhaseStart);
         }
-        telemetry.addLine("A calibrate | X set-position steps | Y tracking | B stop test, hold | D-pad up mounting position | LB turret 0");
+        double ratio = encoder.getGearRatio();
+        double lim = TurretDualServoTuning.limitDeg;
+        telemetry.addData("turret travel limit", "+-%.0f deg turret = +-%.1f deg servo (%.2f servo turns each way, %.2f in total)%s",
+                lim, lim * ratio, lim * ratio / 360.0, 2 * lim * ratio / 360.0, TurretDualServoTuning.continuous ? "  [continuous: limit ignored]" : "");
+        telemetry.addData("each RB press", "+%.0f deg turret each side = +%.1f deg servo each side (%.1f deg servo across both sides)",
+                TurretDualServoTuning.extendStepDeg, TurretDualServoTuning.extendStepDeg * ratio, 2 * TurretDualServoTuning.extendStepDeg * ratio);
+        telemetry.addLine("RB: extend travel | D-pad down: limit back to 140 | A calibrate | X set-position steps | Y tracking | B stop test, hold | D-pad up mounting position | LB turret 0");
         telemetry.update();
     }
 

@@ -18,6 +18,8 @@ public class TurretDualServoTuning {
     public static double limitDeg = 140.0;
     /** Allow the target to go past +-limitDeg (the cables must allow it). Needed for spin. */
     public static boolean continuous = false;
+    /** Right bumper widens limitDeg by this much (turret deg, each side). */
+    public static double extendStepDeg = 30.0;
 
     /** Set-position test: turret angles visited in order, then repeated. */
     public static String stepList = "0,60,-60,120,-120,30,0";
