@@ -28,7 +28,7 @@ public class DualServoController {
     public double confirmTol = 4;
     public int confirmLoops = 3;
     /** A resync more than this far from the assumed position is refused (until giveUpSeconds has passed). */
-    public double plausibleDeg = 30;
+    public double plausibleDeg = 45;
     /** A reading under this many volts is a dead encoder (an Axon that is powered never reads this low for long). */
     public double minVolts = 0.05;
     public double giveUpSeconds = 1.5;
@@ -51,6 +51,7 @@ public class DualServoController {
     private double velocity;
     private double rateScale = 1.0;
     private int resyncs, refusals;
+    private double lastResyncErr;
 
     public static class Out {
         public final boolean[] on = new boolean[2];
@@ -91,6 +92,11 @@ public class DualServoController {
 
     public double rateScale() {
         return rateScale;
+    }
+
+    /** How far the encoder was from the assumed position when it was last trusted again (deg): the jump the assumption hid. */
+    public double lastResyncErr() {
+        return lastResyncErr;
     }
 
     public int resyncs() {
@@ -143,6 +149,7 @@ public class DualServoController {
             if (confirmCount >= confirmLoops) {
                 if (plausible) {
                     actual += e;
+                    lastResyncErr = e;
                     dead = false;
                     velocity = 0;
                     spikeCount = 0;

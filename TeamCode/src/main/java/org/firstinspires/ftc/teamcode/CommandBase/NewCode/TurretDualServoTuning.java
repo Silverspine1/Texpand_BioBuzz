@@ -24,6 +24,13 @@ public class TurretDualServoTuning {
     /** A horn can be a tooth out: the separation check warns if this much error would leave no room. */
     public static double offsetToleranceDeg = 7.5;
 
+    /**
+     * Hand trim of each servo's zero (shaft deg), added on top of calibration. If the turret still jumps when control
+     * passes from one servo to the other, the jump direction and size say how far a zero is out: nudge it by that.
+     */
+    public static double zeroTrim1Deg = 0.0;
+    public static double zeroTrim2Deg = 0.0;
+
     // ---- command shaping (shaft degrees)
     /** Keep this far inside each servo's range end. */
     public static double marginDeg = 1.5;
@@ -42,7 +49,7 @@ public class TurretDualServoTuning {
     public static double encoderRecoverSeconds = 0.15;
     public static double encoderConfirmTolDeg = 4.0;
     public static int encoderConfirmLoops = 3;
-    public static double encoderPlausibleDeg = 30.0;
+    public static double encoderPlausibleDeg = 45.0;
     /** A reading under this is a dead encoder (volts). */
     public static double encoderMinVolts = 0.05;
 
