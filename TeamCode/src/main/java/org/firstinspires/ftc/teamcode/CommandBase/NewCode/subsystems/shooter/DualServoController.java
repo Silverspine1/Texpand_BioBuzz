@@ -1,0 +1,210 @@
+package org.firstinspires.ftc.teamcode.CommandBase.NewCode.subsystems.shooter;
+
+/**
+ * Everything between the encoder reading and the two servo commands, with no FTC SDK in it (so the plain-Java rig
+ * can run it against a physics model).
+ *
+ * Encoder: it is powered through its servo, so it reads garbage while that servo's PWM is off. While it is
+ * unusable the shaft is ASSUMED to be at the point last commanded. When both servos have been on for
+ * recoverSeconds, consecutive readings must agree with each other and be near the assumed position before it is
+ * trusted again, then the position is re-synced from the reading (nearest turn to the assumed position).
+ *
+ * Command: the commanded point moves toward the target no faster than slewRate (shaft deg/s) and, while the encoder
+ * is alive, never more than `leash` ahead of the real shaft. If the shaft is seen lagging that far behind, the rate
+ * is cut automatically. The set-position servos only ever get small steps, never the whole target at once.
+ *
+ * The caller must report every servo output through noteOutputs() so the controller knows when the encoder lost power.
+ */
+public class DualServoController {
+
+    public final DualServoWrap wrap = new DualServoWrap();
+
+    // ---- tuning
+    /** Fastest the commanded point advances (shaft deg/s). */
+    public double slewRate = 300;
+    /** Most the commanded point may lead the real shaft while the encoder is alive (shaft deg). */
+    public double leash = 30;
+    public double recoverSeconds = 0.15;
+    public double confirmTol = 4;
+    public int confirmLoops = 3;
+    /** A resync more than this far from the assumed position is refused (until giveUpSeconds has passed). */
+    public double plausibleDeg = 30;
+    /** A reading under this many volts is a dead encoder (an Axon that is powered never reads this low for long). */
+    public double minVolts = 0.05;
+    public double giveUpSeconds = 1.5;
+    /** One reading this far from the last is dropped as a spike (twice in a row it is believed). */
+    public double spikeDeg = 90;
+    /** 1 or 2: that servo carries the encoder. 0: not known (either servo off kills it). 3: never dies. */
+    public int encoderServo = 0;
+
+    // ---- state
+    private boolean started;
+    private double actual, cmd;
+    private double lastLoss = -1e9;
+    private double poweredSince;
+    private boolean dead;
+    private int confirmCount;
+    private double confirmRef;
+    private int spikeCount, stuckCount;
+    /** Loops of an unmoving reading with the command well ahead before the encoder is declared untrustworthy. */
+    public int stuckLoops = 8;
+    private double velocity;
+    private double rateScale = 1.0;
+    private int resyncs, refusals;
+
+    public static class Out {
+        public final boolean[] on = new boolean[2];
+        public final double[] position = new double[2];
+        public boolean switched, fallback, encoderDead;
+        /** Where the shaft is taken to be, and the point commanded (raw frame, shaft deg, unwrapped). */
+        public double actual, carrot;
+    }
+
+    public void start(double now, double reading) {
+        started = true;
+        actual = reading;
+        cmd = reading;
+        dead = false;
+        lastLoss = -1e9;
+        confirmCount = 0;
+        spikeCount = 0;
+        velocity = 0;
+        wrap.reset();
+    }
+
+    public double actual() {
+        return actual;
+    }
+
+    public double commanded() {
+        return cmd;
+    }
+
+    public boolean encoderDead() {
+        return dead;
+    }
+
+    /** Shaft speed from the encoder, deg/s (0 while it is dead). */
+    public double velocity() {
+        return dead ? 0 : velocity;
+    }
+
+    public double rateScale() {
+        return rateScale;
+    }
+
+    public int resyncs() {
+        return resyncs;
+    }
+
+    public int refusals() {
+        return refusals;
+    }
+
+    /** True if having these two servos' PWM on/off pattern kills the encoder's power. */
+    public boolean killsEncoder(boolean on0, boolean on1) {
+        if (encoderServo == 1) return !on0;
+        if (encoderServo == 2) return !on1;
+        if (encoderServo == 3) return false;
+        return !on0 || !on1;
+    }
+
+    public void noteOutputs(double now, boolean on0, boolean on1) {
+        if (killsEncoder(on0, on1)) lastLoss = now;
+    }
+
+    /** Idle: follow the encoder, command nothing. */
+    public void observe(double now, double dt, double reading, double volts) {
+        if (!started) start(now, reading);
+        updateEncoder(now, dt, reading, volts);
+        if (!dead) cmd = actual;
+    }
+
+    private void updateEncoder(double now, double dt, double reading, double volts) {
+        boolean live = volts >= minVolts;
+        // Alive but the signal has gone: the encoder lost power for a reason the PWM pattern did not predict (for
+        // instance encoderServo is set wrong). Treat it as a power loss.
+        if (!dead && !live) lastLoss = now;
+        boolean powered = live && now - lastLoss >= recoverSeconds;
+        if (!powered) {
+            dead = true;
+            confirmCount = 0;
+            poweredSince = -1;
+        } else if (dead) {
+            if (poweredSince < 0) poweredSince = now;
+            if (confirmCount == 0 || Math.abs(DualServoWrap.wrap180(reading - confirmRef)) > confirmTol) {
+                confirmRef = reading;
+                confirmCount = 1;
+            } else {
+                confirmCount++;
+            }
+            double e = DualServoWrap.wrap180(reading - actual);
+            boolean plausible = Math.abs(e) <= plausibleDeg || now - poweredSince > giveUpSeconds;
+            if (confirmCount >= confirmLoops) {
+                if (plausible) {
+                    actual += e;
+                    dead = false;
+                    velocity = 0;
+                    spikeCount = 0;
+                    resyncs++;
+                } else {
+                    refusals++;
+                }
+            }
+        } else {
+            double e = DualServoWrap.wrap180(reading - actual);
+            if (Math.abs(e) > spikeDeg && spikeCount < 2) {
+                spikeCount++;
+            } else {
+                spikeCount = 0;
+                if (dt > 0) velocity += 0.3 * (e / dt - velocity);
+                actual += e;
+            }
+            // A reading that does not move while the command is far ahead of it: the servos are not moving the shaft, or
+            // the encoder is frozen. Either way the reading cannot be believed, so treat it as a loss of power.
+            if (Math.abs(e) < 0.3 && Math.abs(cmd - actual) > 0.6 * leash) {
+                if (++stuckCount >= stuckLoops) {
+                    lastLoss = now;
+                    stuckCount = 0;
+                }
+            } else {
+                stuckCount = 0;
+            }
+        }
+        if (dead) actual = cmd;
+    }
+
+    /** One loop: update the encoder, then work out the servo commands that move toward target (raw frame). */
+    public Out step(double now, double dt, double reading, double volts, double target) {
+        if (!started) start(now, reading);
+        updateEncoder(now, dt, reading, volts);
+        dt = Math.max(dt, 0.001);
+
+        // How far the shaft is seen to lag the command tells whether the servos keep up with the slew rate.
+        if (!dead) {
+            double lag = Math.abs(cmd - actual);
+            if (lag > 0.8 * leash) rateScale = Math.max(0.2, rateScale * 0.97);
+            else if (lag < 0.3 * leash) rateScale = Math.min(1.0, rateScale * 1.003);
+        }
+
+        double stepMax = slewRate * rateScale * dt;
+        double c = cmd + Math.max(-stepMax, Math.min(stepMax, target - cmd));
+        if (!dead) c = Math.max(actual - leash, Math.min(actual + leash, c));
+
+        wrap.leash = 720;                         // c is already limited above
+        DualServoWrap.Plan p = wrap.plan(actual, c);
+        cmd = p.carrot;
+
+        Out o = new Out();
+        o.on[0] = p.on[0];
+        o.on[1] = p.on[1];
+        o.position[0] = p.position[0];
+        o.position[1] = p.position[1];
+        o.switched = p.switched;
+        o.fallback = p.fallback;
+        o.encoderDead = dead;
+        o.actual = actual;
+        o.carrot = p.carrot;
+        return o;
+    }
+}
