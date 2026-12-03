@@ -15,9 +15,15 @@ package org.firstinspires.ftc.teamcode.CommandBase.NewCode.subsystems.shooter;
  *
  * A set-position servo given a target outside its range has unknown wrap behaviour, so this class never asks for
  * one: each servo's command is clamped to its usable range and the move is limited to `leash` ahead of the actual
- * shaft. A servo that cannot reach the whole move is switched off while the other can.
+ * shaft. A servo that cannot reach the whole move is switched off while the other can. A servo that was off only
+ * comes back once the shaft is `reenter` degrees inside its range (so a shaft that is a little behind the
+ * assumed position cannot get it commanded across its dead zone).
  *
- * No FTC SDK dependency, so it runs in the plain-Java rig (tools/turret_servo_sim/java_rig, DualRig).
+ * How far apart the dead zones are decides how much room the handoffs have: the two unusable arcs are
+ * (360 - range + 2 * margin) wide, so with the zones only 15 deg apart there are 4 deg between them and no room
+ * for `reenter` at all. 90 to 180 deg apart leaves a hundred degrees or more.
+ *
+ * No FTC SDK dependency, so it runs in the plain-Java rig (tools/turret_servo_sim/java_rig, DualRig/ControllerRig).
  */
 public class DualServoWrap {
 
@@ -25,14 +31,17 @@ public class DualServoWrap {
     public final double[] rawZero = {0, 0};
     public final double[] dir = {1, 1};
 
-    /** Keep this far inside each end of the range. Two dead arcs must be further apart than 360 - range + 2 * margin. */
-    public double margin = 3;
+    /** Keep this far inside each end of the range. */
+    public double margin = 1.5;
 
-    /** Most the commanded point may lead the actual shaft, raw degrees. Keeps each command a short, unambiguous move. */
+    /** Most the commanded point may lead the actual shaft, raw degrees. */
     public double leash = 120;
 
-    /** Only hand over when the other servo gets this many degrees further toward the target. */
+    /** A servo stays on while it can carry the whole move to within this many degrees. */
     public double switchGain = 0.5;
+
+    /** A servo that was off only comes back this far inside its range. Set from the dead-zone spacing. */
+    public double reenter = 0;
 
     private final boolean[] wasOn = new boolean[2];
 
@@ -47,6 +56,8 @@ public class DualServoWrap {
         public double reached;
         /** The on/off pattern changed since the last plan. */
         public boolean switched;
+        /** Shaft was in both dead zones: one servo is sent to the nearest end of its range. */
+        public boolean fallback;
 
         public int count() {
             return (on[0] ? 1 : 0) + (on[1] ? 1 : 0);
@@ -99,33 +110,69 @@ public class DualServoWrap {
         p.carrot = actual;
 
         boolean[] ok = new boolean[2];
-        double[] reach = new double[2];
-        double[] endU = new double[2];
+        boolean[] elig = new boolean[2];
+        double[] ua = new double[2];
         for (int i = 0; i < 2; i++) {
             double lo = margin;
             double hi = range[i] - margin;
-            double ua = servoU(i, actual);
-            ok[i] = ua >= lo - 1e-9 && ua <= hi + 1e-9;
-            if (!ok[i]) continue;
-            double ue = Math.max(lo, Math.min(hi, ua + dir[i] * delta));
+            ua[i] = servoU(i, actual);
+            ok[i] = ua[i] >= lo - 1e-9 && ua[i] <= hi + 1e-9;
+            boolean inner = ua[i] >= lo + reenter - 1e-9 && ua[i] <= hi - reenter + 1e-9;
+            elig[i] = ok[i] && (wasOn[i] || inner);
+        }
+        if (!elig[0] && !elig[1]) {            // nothing passes the re-entry test: relax it rather than let go
+            elig[0] = ok[0];
+            elig[1] = ok[1];
+        }
+
+        if (!elig[0] && !elig[1]) {
+            // Both dead zones: send the nearer servo to the nearest end of its range, the shortest way out.
+            int best = 0;
+            double bestD = Double.MAX_VALUE, bestEnd = 0, bestMove = 0;
+            for (int i = 0; i < 2; i++) {
+                double lo = margin, hi = range[i] - margin;
+                double toHi = ua[i] - hi;                 // back down to the top end
+                double toLo = (360.0 - ua[i]) + lo;       // on up through the wrap to the bottom end
+                double d = Math.min(toHi, toLo);
+                if (d < bestD) {
+                    bestD = d;
+                    best = i;
+                    bestEnd = toHi <= toLo ? hi : lo;
+                    bestMove = toHi <= toLo ? -toHi : toLo;
+                }
+            }
+            p.on[best] = true;
+            p.position[best] = bestEnd / range[best];
+            p.reached = dir[best] * bestMove;
+            p.carrot = actual + p.reached;
+            p.fallback = true;
+            p.switched = p.on[0] != wasOn[0] || p.on[1] != wasOn[1];
+            wasOn[0] = p.on[0];
+            wasOn[1] = p.on[1];
+            return p;
+        }
+
+        double[] reach = new double[2];
+        double[] endU = new double[2];
+        for (int i = 0; i < 2; i++) {
+            if (!elig[i]) continue;
+            double lo = margin, hi = range[i] - margin;
+            double ue = Math.max(lo, Math.min(hi, ua[i] + dir[i] * delta));
             endU[i] = ue;
-            reach[i] = dir[i] * (ue - ua);
+            reach[i] = dir[i] * (ue - ua[i]);
         }
 
         // A servo stays on while it can carry the whole move (within switchGain). One that can't is about to hit its
         // dead zone: it goes off if the other can do better.
         double full = Math.abs(delta) - switchGain;
-        boolean[] full_ = {ok[0] && Math.abs(reach[0]) >= full, ok[1] && Math.abs(reach[1]) >= full};
-        if (full_[0] || full_[1]) {
-            p.on[0] = full_[0];
-            p.on[1] = full_[1];
-        } else if (ok[0] || ok[1]) {
-            int best = !ok[0] ? 1 : !ok[1] ? 0 : Math.abs(reach[1]) > Math.abs(reach[0]) ? 1 : 0;
-            p.on[best] = true;
+        boolean f0 = elig[0] && Math.abs(reach[0]) >= full;
+        boolean f1 = elig[1] && Math.abs(reach[1]) >= full;
+        if (f0 || f1) {
+            p.on[0] = f0;
+            p.on[1] = f1;
         } else {
-            p.switched = wasOn[0] || wasOn[1];
-            reset();
-            return p;
+            int best = !elig[0] ? 1 : !elig[1] ? 0 : Math.abs(reach[1]) > Math.abs(reach[0]) ? 1 : 0;
+            p.on[best] = true;
         }
 
         double far = 0;
