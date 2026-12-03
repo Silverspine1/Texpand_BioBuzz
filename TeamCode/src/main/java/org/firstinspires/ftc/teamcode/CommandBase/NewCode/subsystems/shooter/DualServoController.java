@@ -22,6 +22,8 @@ public class DualServoController {
     // ---- tuning
     /** Fastest the commanded point advances (shaft deg/s). */
     public double slewRate = 300;
+    /** Fastest the commanded point advances while the encoder is dead (shaft deg/s). */
+    public double deadSlewRate = 150;
     /** Most the commanded point may lead the real shaft while the encoder is alive (shaft deg). */
     public double leash = 30;
     public double recoverSeconds = 0.15;
@@ -242,9 +244,20 @@ public class DualServoController {
             else if (lag < 0.3 * leash) rateScale = Math.min(1.0, rateScale * 1.003);
         }
 
-        double stepMax = slewRate * rateScale * dt;
+        // While the encoder is dead the commanded point follows a plain motion profile at deadSlewRate at most. With
+        // no leash to hold it back it would otherwise run at the full slew rate to catch up with the target, which
+        // the shaft cannot follow (servo 1 alone, servo 2 unpowered): the shaft then lags the assumed position by
+        // 20-30 deg and the servo that comes back pulls it forward hard.
+        double rate = dead ? Math.min(slewRate, deadSlewRate) : slewRate;
+        double stepMax = rate * rateScale * dt;
         double c = cmd + Math.max(-stepMax, Math.min(stepMax, target - cmd));
-        if (!dead) c = Math.max(actual - leash, Math.min(actual + leash, c));
+        if (!dead) {
+            // The leash only stops the command getting further ahead of the shaft. It never pulls it back: when the
+            // encoder returns and the position is re-synced, a command already beyond the leash is held, not
+            // dragged back (that was a reverse jerk of up to 20-30 deg every time control passed between servos).
+            double hi = Math.max(actual + leash, cmd), lo = Math.min(actual - leash, cmd);
+            c = Math.max(lo, Math.min(hi, c));
+        }
 
         wrap.leash = 720;                         // c is already limited above
         DualServoWrap.Plan p = wrap.plan(actual, c);
