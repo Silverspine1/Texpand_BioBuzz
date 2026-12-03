@@ -49,9 +49,35 @@ public class DualServoController {
      * Learn the servos' lag (tau) and the lone-servo speed and use them for the estimate while the encoder is dead.
      * false = the shaft is assumed to trail the command by the gap it had when the encoder died (the old behaviour).
      */
-    public boolean learnModel = true;
+    public boolean learnModel = false;
+
+    /**
+     * Learn the servos' constant offset and speed lag from the encoder while it is alive and send the servos the
+     * command that cancels them. The logs show the shaft ending up about 10 deg below the command whatever the
+     * direction (a constant load or a zero offset), plus a lag of about 0.07 s of travel: moving one way it trails the
+     * command by ~20 deg, the other way by ~2. While the encoder is dead the position cannot be corrected, and the
+     * shaft ends up 15-30 deg off the profile: behind it one way (the servos then rush to catch up), ahead of it the
+     * other (the servos pull it back, a reverse jerk). Cancelling the offset in the command removes both.
+     */
+    public boolean learnBias = true;
+    public double biasTimeSeconds = 12;
+    public double biasMax = 40;
+    /** Shaft lag per deg/s of travel used until the data separates it from the offset (negative: trails the command). */
+    public double biasLagDefault = -0.07;
+    private double bMx, bMy, bMxx, bMxy, bN;
+    private double bias, biasK = -0.07;
+    private double sentPrev, cmdVel;
+    private boolean sentValid;
+
+    public double bias() {
+        return bias;
+    }
+
+    public double biasK() {
+        return biasK;
+    }
     /** On a re-sync, move the commanded point by the re-sync error too, so it keeps its lead over the real shaft. */
-    public boolean shiftCommandOnResync = true;
+    public boolean shiftCommandOnResync = false;
     /** Start values / limits of the learned model. */
     public double tauInit = 0.07, tauMin = 0.02, tauMax = 0.25;
     public double loneSpeedInit = 1000, loneSpeedMin = 40, loneSpeedMax = 1000;
@@ -413,6 +439,21 @@ public class DualServoController {
         // Holding it where it was (the previous build) left it 25-45 deg ahead of a shaft that had fallen behind (both
         // servos then pulled flat out: the 'very fast' catch-up), or behind a shaft that had got ahead (the servos held
         // it back: the pause). Never shifted past the target.
+        // Learn the plant: (shaft - command sent) = bias + biasK * travel speed, from loops where the encoder is alive.
+        if (learnBias && sentValid && !dead && stepping && now - lastEventTime > 0.3) {
+            double y = actual - sentPrev, x = cmdVel;
+            bN += 1;
+            double a = Math.max(dt / biasTimeSeconds, 1.0 / bN);
+            bMx += a * (x - bMx);
+            bMy += a * (y - bMy);
+            bMxx += a * (x * x - bMxx);
+            bMxy += a * (x * y - bMxy);
+            double var = bMxx - bMx * bMx;
+            double k = biasLagDefault;
+            if (var > 600 && bN > 30) k = Math.max(-0.3, Math.min(0, (bMxy - bMx * bMy) / var));
+            biasK = k;
+            bias = Math.max(-biasMax, Math.min(biasMax, bMy - k * bMx));
+        }
         if (pendingShift != 0) {
             double c0 = cmd + pendingShift;
             if ((c0 - target) * (cmd - target) < 0) c0 = target;
@@ -450,8 +491,16 @@ public class DualServoController {
         for (int i = 0; i < 2; i++) wrap.reenterExtra[i] = 0;
         if (dead && learnModel && (encoderServo == 1 || encoderServo == 2)) wrap.reenterExtra[encoderServo - 1] = blindUnc;
         wrap.leash = 720;                         // c is already limited above
-        DualServoWrap.Plan p = wrap.plan(actual, c);
-        cmd = p.carrot;
+        // The command that makes the shaft end up at c: cancel the learned offset and the speed lag. The profile
+        // point (cmd) stays where the profile put it; only what is sent to the servos is shifted.
+        double vNow = (c - cmd) / dt;
+        cmdVel += 0.3 * (vNow - cmdVel);
+        double comp = learnBias ? -bias - biasK * cmdVel : 0;
+        double cSent = c + comp;
+        DualServoWrap.Plan p = wrap.plan(actual, cSent);
+        cmd = p.carrot - comp;
+        sentPrev = p.carrot;
+        sentValid = !p.fallback;
 
         // A servo that stays on is never asked to move more than maxServoStepDeg from where it was last told to be.
         // If the assumed shaft position jumps (an encoder resync) so that a servo's next position is further than

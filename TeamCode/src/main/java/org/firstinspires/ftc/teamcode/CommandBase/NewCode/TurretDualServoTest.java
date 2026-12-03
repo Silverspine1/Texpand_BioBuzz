@@ -305,6 +305,7 @@ public class TurretDualServoTest extends OpMode {
         ctl.plausibleDeg = TurretDualServoTuning.encoderPlausibleDeg;
         ctl.giveUpSeconds = TurretDualServoTuning.encoderGiveUpSeconds;
         ctl.learnModel = TurretDualServoTuning.learnServoModel;
+        ctl.learnBias = TurretDualServoTuning.learnBias;
         ctl.shiftCommandOnResync = TurretDualServoTuning.shiftCommandOnResync;
         ctl.encoderServo = TurretDualServoTuning.encoderServo >= 0 ? TurretDualServoTuning.encoderServo : detectedCarrier;
         if (calibrated) {
@@ -842,6 +843,7 @@ public class TurretDualServoTest extends OpMode {
             telemetry.addData("servo on/off changes / biggest command step", "%d / %.1f shaft deg", handoffs, maxCommandStep);
         }
         telemetry.addData("encoder resyncs / refused / rate scale", "%d / %d / %.2f", ctl.resyncs(), ctl.refusals(), ctl.rateScale());
+        telemetry.addData("learned offset / lag", "%+.1f deg / %.3f s (the command is shifted by these)", ctl.bias(), -ctl.biasK());
         telemetry.addData("log", "%s (%d lines)", logPath, logLines);
         telemetry.addData("last resync error", "%+.1f deg (the jump the assumed position hid; near 0 is good)", ctl.lastResyncErr());
         telemetry.addData("learned lag + / - | lone-servo speed + / -", "%.3f / %.3f s | %.0f / %.0f deg/s",
@@ -900,6 +902,7 @@ public class TurretDualServoTest extends OpMode {
         // (empty 'spare' column) then the learned dead-reckoning model: servo lag (s) and lone-servo speed (deg/s), + / -
         sb.append(',').append(f(ctl.tau(0))).append(',').append(f(ctl.tau(1))).append(',');
         sb.append(f(Math.min(9999, ctl.loneSpeed(0)))).append(',').append(f(Math.min(9999, ctl.loneSpeed(1))));
+        sb.append(',').append(f(ctl.bias())).append(',').append(f(ctl.biasK()));
         logRaw(sb.toString());
         if (now - lastFlush > 0.5) {
             lastFlush = now;
@@ -918,7 +921,7 @@ public class TurretDualServoTest extends OpMode {
             logOut = new BufferedWriter(new FileWriter(file));
             logRaw("t,dt,mode,calPhase,idleState,targetTurret,targetRaw,actualTurret,ctlActualRaw,cmdRaw,encReading,volts,encDead,secSinceLoss,"
                     + "planPos1,planPos2,sentOn1,asked1,sent1,sentOn2,asked2,sent2,pwm1,pwm2,u1,u2,rateScale,resyncs,refused,resyncErr,handoffs,switched,fallback,spare,"
-                    + "tauPos,tauNeg,loneSpeedPos,loneSpeedNeg");
+                    + "tauPos,tauNeg,loneSpeedPos,loneSpeedNeg,bias,biasK");
         } catch (Exception e) {
             logOut = null;
             logPath = "LOG FAILED: " + e.getMessage();
@@ -962,6 +965,7 @@ public class TurretDualServoTest extends OpMode {
         logEvent(String.format(Locale.US, "CONFIG deadSlew %.0f, followCarrier %b, giveUp %.2f s, learnServoModel %b, shiftCommandOnResync %b",
                 TurretDualServoTuning.deadSlewDegPerSec, TurretDualServoTuning.followCarrier, TurretDualServoTuning.encoderGiveUpSeconds,
                 TurretDualServoTuning.learnServoModel, TurretDualServoTuning.shiftCommandOnResync));
+        logEvent("CONFIG learnBias " + TurretDualServoTuning.learnBias + ", leash " + TurretDualServoTuning.leashDeg + ", slew " + TurretDualServoTuning.slewDegPerSec);
         logEvent(String.format(Locale.US, "CONFIG calibrated %b: baseZero %.2f / %.2f, trim %.1f / %.1f, dir %+.0f, range %.1f, gear ratio %.4f, TURRET_DIRECTION %.0f",
                 calibrated, baseZero[0], baseZero[1], TurretDualServoTuning.zeroTrim1Deg, TurretDualServoTuning.zeroTrim2Deg,
                 wrap.dir[0], wrap.range[0], encoder.getGearRatio(), AxonEncoder.TURRET_DIRECTION));
