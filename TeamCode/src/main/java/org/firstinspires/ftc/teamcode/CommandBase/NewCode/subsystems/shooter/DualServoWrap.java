@@ -68,6 +68,11 @@ public class DualServoWrap {
         wasOn[0] = wasOn[1] = false;
     }
 
+    /** The caller overrode the plan and switched this servo off. */
+    public void markOff(int i) {
+        wasOn[i] = false;
+    }
+
     public static double wrap360(double x) {
         return x - 360.0 * Math.floor(x / 360.0);
     }

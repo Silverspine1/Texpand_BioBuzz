@@ -50,6 +50,17 @@ public class DualServoController {
     public int stuckLoops = 8;
     private double velocity;
     private double rateScale = 1.0;
+    private double deadLag;
+    private final boolean[] hasLast = new boolean[2];
+    private final double[] lastPos = new double[2];
+    /** Biggest change of one servo's command between two loops while it stays on (shaft deg). */
+    public double maxServoStepDeg = 60;
+    /**
+     * Cut the slew rate when the shaft is seen trailing the command by most of the leash. Off by default: the leash
+     * already stops the command running ahead, and this made the commanded speed ramp down and slowly back up, which
+     * showed as the turret stalling and then rushing.
+     */
+    public boolean adaptRate = false;
     private int resyncs, refusals;
     private double lastResyncErr;
     /** What happened this loop (encoder lost / back / refused / stuck); the caller drains and logs it. */
@@ -81,6 +92,7 @@ public class DualServoController {
         confirmCount = 0;
         spikeCount = 0;
         velocity = 0;
+        hasLast[0] = hasLast[1] = false;
         wrap.reset();
     }
 
@@ -126,8 +138,19 @@ public class DualServoController {
         return !on0 || !on1;
     }
 
+    private boolean curOn0 = true, curOn1 = true;
+
     public void noteOutputs(double now, boolean on0, boolean on1) {
+        curOn0 = on0;
+        curOn1 = on1;
         if (killsEncoder(on0, on1)) lastLoss = now;
+    }
+
+    /** The servo that carries the encoder has had its PWM on (known carrier only). */
+    private boolean carrierOn() {
+        if (encoderServo == 1) return curOn0;
+        if (encoderServo == 2) return curOn1;
+        return false;
     }
 
     /** Idle: follow the encoder, command nothing. */
@@ -138,7 +161,9 @@ public class DualServoController {
     }
 
     private void updateEncoder(double now, double dt, double reading, double volts) {
-        boolean live = volts >= minVolts;
+        // A powered encoder reads close to 0 V when the shaft is within a few degrees of its 0/360 wrap, so a low
+        // voltage only means 'dead' when the servo that powers it is not on (or when the carrier is not known).
+        boolean live = volts >= minVolts || (carrierOn() && now - lastLoss >= recoverSeconds);
         // Alive but the signal has gone: the encoder lost power for a reason the PWM pattern did not predict (for
         // instance encoderServo is set wrong). Treat it as a power loss.
         if (!dead && !live) {
@@ -147,6 +172,10 @@ public class DualServoController {
         }
         boolean powered = live && now - lastLoss >= recoverSeconds;
         if (!powered) {
+            // The shaft trails the command by a few tens of degrees when it moves; remember that gap so the assumed
+            // position keeps trailing the command by the same amount instead of jumping up to it (that jump was
+            // 20-30 deg, and showed as the resync error every time the encoder came back).
+            if (!dead) deadLag = Math.max(-leash, Math.min(leash, cmd - actual));
             if (!dead) ev(now, "encoder OFF (no power / signal), assuming the shaft is at the commanded point " + String.format(java.util.Locale.US, "%.1f", cmd));
             dead = true;
             confirmCount = 0;
@@ -197,7 +226,7 @@ public class DualServoController {
                 stuckCount = 0;
             }
         }
-        if (dead) actual = cmd;
+        if (dead) actual = cmd - deadLag;
     }
 
     /** One loop: update the encoder, then work out the servo commands that move toward target (raw frame). */
@@ -207,7 +236,7 @@ public class DualServoController {
         dt = Math.max(dt, 0.001);
 
         // How far the shaft is seen to lag the command tells whether the servos keep up with the slew rate.
-        if (!dead) {
+        if (!dead && adaptRate) {
             double lag = Math.abs(cmd - actual);
             if (lag > 0.8 * leash) rateScale = Math.max(0.2, rateScale * 0.97);
             else if (lag < 0.3 * leash) rateScale = Math.min(1.0, rateScale * 1.003);
@@ -220,6 +249,27 @@ public class DualServoController {
         wrap.leash = 720;                         // c is already limited above
         DualServoWrap.Plan p = wrap.plan(actual, c);
         cmd = p.carrot;
+
+        // A servo that stays on is never asked to move more than maxServoStepDeg from where it was last told to be.
+        // If the assumed shaft position jumps (an encoder resync) so that a servo's next position is further than
+        // that, it is switched off for the loop when the other one can drive, rather than sent across its range.
+        for (int i = 0; i < 2; i++) {
+            if (!p.on[i] || !hasLast[i]) continue;
+            double stepDeg = (p.position[i] - lastPos[i]) * wrap.range[i];
+            if (Math.abs(stepDeg) <= maxServoStepDeg) continue;
+            if (p.on[1 - i]) {
+                ev(now, String.format(java.util.Locale.US, "servo %d command would jump %.0f deg: switched off for this loop", i + 1, stepDeg));
+                p.on[i] = false;
+                wrap.markOff(i);
+            } else {
+                ev(now, String.format(java.util.Locale.US, "servo %d command step %.0f deg limited to %.0f", i + 1, stepDeg, maxServoStepDeg));
+                p.position[i] = lastPos[i] + Math.signum(stepDeg) * maxServoStepDeg / wrap.range[i];
+            }
+        }
+        for (int i = 0; i < 2; i++) {
+            hasLast[i] = p.on[i];
+            if (p.on[i]) lastPos[i] = p.position[i];
+        }
 
         Out o = new Out();
         o.on[0] = p.on[0];
