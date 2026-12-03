@@ -78,7 +78,9 @@ public class TurretDualServoTest extends OpMode {
     private double lastCarrotRaw;
     private double lastLoopTime;
 
-    private boolean lastA, lastB, lastX, lastY, lastLB, lastUp, lastRB, lastDown;
+    private boolean lastA, lastB, lastX, lastY, lastLB, lastUp, lastRB, lastDown, lastRight;
+    /** Tracking past the limit (D-pad right): the target is not clamped to limitDeg. */
+    private boolean trackOver;
     private static final double LIMIT_DEFAULT = 140.0;
     private double modeStart;
     private double targetTurret;
@@ -202,17 +204,19 @@ public class TurretDualServoTest extends OpMode {
 
         boolean a = gamepad1.a, b = gamepad1.b, x = gamepad1.x, y = gamepad1.y, lb = gamepad1.left_bumper;
         boolean up = gamepad1.dpad_up;
-        boolean rb = gamepad1.right_bumper, down = gamepad1.dpad_down;
+        boolean rb = gamepad1.right_bumper, down = gamepad1.dpad_down, right = gamepad1.dpad_right;
         if (rb && !lastRB) TurretDualServoTuning.limitDeg += TurretDualServoTuning.extendStepDeg;
         if (down && !lastDown) TurretDualServoTuning.limitDeg = LIMIT_DEFAULT;
         lastRB = rb;
         lastDown = down;
+        lastRight = right;
         if (b && !lastB) stopAll();
         if (lb && !lastLB && mode == Mode.IDLE && !encoderDead) zeroHere();
         if (up && !lastUp && mode == Mode.IDLE) holdMount = true;
         if (a && !lastA && mode == Mode.IDLE) startCalibration(now);
         if (x && !lastX && mode == Mode.IDLE && requireCalibration()) startSteps(now);
-        if (y && !lastY && mode == Mode.IDLE && requireCalibration()) startTrack(now);
+        if (y && !lastY && mode == Mode.IDLE && requireCalibration()) startTrack(now, false);
+        if (right && !lastRight && mode == Mode.IDLE && requireCalibration()) startTrack(now, true);
         lastA = a;
         lastB = b;
         lastX = x;
@@ -307,7 +311,7 @@ public class TurretDualServoTest extends OpMode {
     private void stopAll() {
         mode = Mode.IDLE;
         wrap.reset();
-        holdMount = !calibrated;
+        holdMount = !calibrated;     // before calibration there is no map of the servos, so the only thing it can do is the mounting position
     }
 
     /**
@@ -534,7 +538,8 @@ public class TurretDualServoTest extends OpMode {
         }
     }
 
-    private void startTrack(double now) {
+    private void startTrack(double now, boolean over) {
+        trackOver = over;
         wrap.reset();
         holdMount = false;
         mode = Mode.TRACK;
@@ -553,11 +558,17 @@ public class TurretDualServoTest extends OpMode {
         double raw;
         if (TurretDualServoTuning.trackSpin) {
             raw = TurretDualServoTuning.trackCentreDeg + TurretDualServoTuning.spinDegPerSec * t;
+        } else if (TurretDualServoTuning.trackToLimits) {
+            // Constant-speed sweep from -A to +A and back, A = the travel limit (plus overrangeDeg for the over-limit test).
+            double amp = Math.abs(TurretDualServoTuning.limitDeg) + (trackOver ? TurretDualServoTuning.overrangeDeg : 0);
+            double x = (Math.max(1, TurretDualServoTuning.trackSpeedDegPerSec) * t) % (4 * amp);
+            double tri = x < amp ? x : x < 3 * amp ? 2 * amp - x : x - 4 * amp;
+            raw = TurretDualServoTuning.trackCentreDeg + tri;
         } else {
             raw = TurretDualServoTuning.trackCentreDeg
                     + TurretDualServoTuning.trackAmpDeg * Math.sin(2 * Math.PI * t / Math.max(0.2, TurretDualServoTuning.trackPeriodSeconds));
         }
-        targetTurret = clampTurret(raw);
+        targetTurret = trackOver ? raw : clampTurret(raw);
         double err = targetTurret - actual;
         // While the encoder is dead the position is assumed, so that error is not a measurement.
         if (now >= trackStart && !encoderDead) {
@@ -598,7 +609,8 @@ public class TurretDualServoTest extends OpMode {
     // ---- display and log ---------------------------------------------------------------------------------
 
     private void showTelemetry(double now, double actual) {
-        telemetry.addData("mode", mode);
+        telemetry.addData("mode", mode == Mode.TRACK ? (trackOver ? "TRACK PAST LIMIT" : "TRACK to limits") : mode == Mode.IDLE
+                ? (TurretDualServoTuning.idleHold ? ((holdMount || !calibrated) ? "IDLE: servos at the MOUNTING position (middle)" : "IDLE: holding where the turret is") : "IDLE: servos OFF") : mode.toString());
         telemetry.addData("calibration", calStatus);
         telemetry.addData("encoder raw / volts", "%.1f deg / %.3f V%s", encoder.getRawDegrees(), encoder.getVoltage(),
                 encoderDead ? String.format(Locale.US, "   ENCODER OFF (a servo's PWM is off): position assumed, estimate %.0f chasing commanded %.0f (raw deg)", estRaw, lastCarrotRaw) : "");
@@ -630,7 +642,8 @@ public class TurretDualServoTest extends OpMode {
                 lim, lim * ratio, lim * ratio / 360.0, 2 * lim * ratio / 360.0, TurretDualServoTuning.continuous ? "  [continuous: limit ignored]" : "");
         telemetry.addData("each RB press", "+%.0f deg turret each side = +%.1f deg servo each side (%.1f deg servo across both sides)",
                 TurretDualServoTuning.extendStepDeg, TurretDualServoTuning.extendStepDeg * ratio, 2 * TurretDualServoTuning.extendStepDeg * ratio);
-        telemetry.addLine("RB: extend travel | D-pad down: limit back to 140 | A calibrate | X set-position steps | Y tracking | B stop test, hold | D-pad up mounting position | LB turret 0");
+        telemetry.addLine("BUTTONS  A: calibrate (small +-0.25 swing, NOT the limit) | X: set-position steps | Y: track -limit..+limit at constant speed | D-pad RIGHT: track PAST the limit");
+        telemetry.addLine("B: stop test and hold here (mounting position if not calibrated) | D-pad UP: go to mounting position | LB: this is turret 0 | RB: widen limit | D-pad DOWN: limit back to 140");
         telemetry.update();
     }
 

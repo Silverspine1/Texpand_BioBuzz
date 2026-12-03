@@ -33,6 +33,11 @@ public class TurretDualServoTuning {
     public static double trackAmpDeg = 60.0;
     public static double trackPeriodSeconds = 4.0;
     public static boolean trackSpin = false;
+    /** true: Y sweeps -limitDeg..+limitDeg (about trackCentreDeg) at trackSpeedDegPerSec; false: the sine above. */
+    public static boolean trackToLimits = true;
+    public static double trackSpeedDegPerSec = 60.0;
+    /** D-pad right: the sweep goes this far past limitDeg and is not clamped. */
+    public static double overrangeDeg = 30.0;
     public static double spinDegPerSec = 60.0;
 
     /**
