@@ -1,0 +1,375 @@
+package org.firstinspires.ftc.teamcode.CommandBase.NewCode.subsystems.shooter;
+
+import com.qualcomm.robotcore.hardware.HardwareMap;
+import com.qualcomm.robotcore.hardware.PwmControl;
+import com.qualcomm.robotcore.hardware.ServoImplEx;
+
+import org.firstinspires.ftc.robotcore.internal.system.AppUtil;
+import org.firstinspires.ftc.teamcode.CommandBase.NewCode.TurretDualServoTuning;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.InputStream;
+import java.util.Locale;
+import java.util.Properties;
+
+/**
+ * THE turret position controller: two Axon servos in SET-POSITION mode on one geared shaft, handing the shaft from one
+ * to the other at each servo's dead zone (DualServoWrap / DualServoController hold the logic, this class is the robot
+ * side: hardware, calibration file, target resolution). It replaces SetTurretAngle (the old continuous-rotation speed
+ * controller).
+ *
+ * Needs the calibration made by the "Turret Dual Servo Test" OpMode (button A), saved to turret_dual_servo.properties on
+ * the hub. Without it the turret is held at the mounting position (its middle) and targets are ignored: status() says so.
+ *
+ * Every loop update() reads the encoder, runs the controller and sets the servos. The encoder is powered through servo 2,
+ * so it is dead while that servo is off; the controller assumes the shaft follows the commanded point through those
+ * stretches. The turret angle and speed are then published into the AxonEncoder (external mode), so everything that
+ * reads encoder.getTurretAngle() / getVelocity() sees the estimate.
+ *
+ * The turret angle is 0 at the mounting position (the turret's middle, "straight forward") when the program starts.
+ */
+public class DualServoTurret {
+
+    public static final String CAL_FILE = "turret_dual_servo.properties";
+    /** MANUAL debug mode: how fast the stick moves the target (turret deg/s per unit of power). */
+    public static final double MANUAL_DEG_PER_SEC = 90.0;
+
+    private final ServoImplEx[] servos = new ServoImplEx[2];
+    private AxonEncoder encoder;
+    public final DualServoController ctl = new DualServoController();
+    private final DualServoWrap wrap = ctl.wrap;
+    private final double[] baseZero = {0, 0};
+
+    private boolean calibrated = false;
+    private int detectedCarrier = 0;
+    private String status = "not initialised";
+
+    /** Controller raw frame (shaft deg, unwrapped) at turret angle 0. */
+    private double r0;
+
+    private double requested = 0, tolerance = 1.0;
+    private boolean active = false;
+    private double resolvedTarget = 0;
+
+    private long t0Nanos;
+    private double lastT;
+    private double now;
+    private boolean started;
+
+    private double turretAngle, turretVelocity, carrotTurret;
+    private DualServoController.Out out = new DualServoController.Out();
+    private boolean outValid;
+    private final double[] sentPos = {Double.NaN, Double.NaN};
+    private int handoffs;
+
+    // ---- setup -------------------------------------------------------------------------------------------
+
+    public void init(HardwareMap hw, AxonEncoder enc) {
+        encoder = enc;
+        servos[0] = hw.get(ServoImplEx.class, "turretServo1");
+        servos[1] = hw.get(ServoImplEx.class, "turretServo2");
+        for (ServoImplEx s : servos) {
+            s.setPwmRange(new PwmControl.PwmRange(TurretDualServoTuning.pwmLowUs, TurretDualServoTuning.pwmHighUs));
+        }
+        loadCalibration();
+        t0Nanos = System.nanoTime();
+        now = 0;
+        lastT = 0;
+        applyTuning();
+        // Any position command powers the servo port (and so the encoder). The mounting position puts the turret at its middle.
+        driveMount();
+        ctl.start(now, encoder.getRawDegrees());
+        r0 = ctl.actual();
+        publish();
+        started = true;
+    }
+
+    public boolean isCalibrated() {
+        return calibrated;
+    }
+
+    public String status() {
+        return status;
+    }
+
+    private double mountPos(int servo) {
+        double p = TurretDualServoTuning.midPosition;
+        if (servo == 1) p += TurretDualServoTuning.servo2OffsetDeg / TurretDualServoTuning.assumedRangeDeg;
+        return Math.max(0, Math.min(1, p));
+    }
+
+    private void driveMount() {
+        setServos(true, mountPos(0), true, mountPos(1));
+    }
+
+    private void loadCalibration() {
+        File f = AppUtil.getInstance().getSettingsFile(CAL_FILE);
+        if (!f.exists()) {
+            calibrated = false;
+            status = "NOT CALIBRATED (no " + CAL_FILE + "): run 'Turret Dual Servo Test' and press A. Turret held at its middle.";
+            return;
+        }
+        Properties p = new Properties();
+        try (InputStream in = new FileInputStream(f)) {
+            p.load(in);
+            for (int i = 0; i < 2; i++) {
+                double range = Double.parseDouble(p.getProperty("range" + i));
+                double dir = Double.parseDouble(p.getProperty("dir" + i));
+                double zero = Double.parseDouble(p.getProperty("rawZero" + i));
+                if (!(range >= 150 && range <= 365) || !(dir == 1 || dir == -1) || Double.isNaN(zero)) {
+                    throw new IllegalArgumentException("bad value");
+                }
+                baseZero[i] = zero;
+                wrap.dir[i] = dir;
+                wrap.range[i] = range;
+            }
+            detectedCarrier = Integer.parseInt(p.getProperty("encoderServo", "0"));
+            double savedOffset = Double.parseDouble(p.getProperty("servo2OffsetDeg", "NaN"));
+            double savedMid = Double.parseDouble(p.getProperty("midPosition", "NaN"));
+            if (!(Math.abs(savedOffset - TurretDualServoTuning.servo2OffsetDeg) < 0.5)
+                    || !(Math.abs(savedMid - TurretDualServoTuning.midPosition) < 0.001)) {
+                calibrated = false;
+                status = String.format(Locale.US, "NOT CALIBRATED: the saved calibration used servo 2 offset %.1f / mid %.3f, now %.1f / %.3f. Re-run 'Turret Dual Servo Test' (A).",
+                        savedOffset, savedMid, TurretDualServoTuning.servo2OffsetDeg, TurretDualServoTuning.midPosition);
+                return;
+            }
+            calibrated = true;
+            status = String.format(Locale.US, "calibrated (range %.0f, dir %+.0f, encoder on servo %d)", wrap.range[0], wrap.dir[0], detectedCarrier);
+        } catch (Exception e) {
+            calibrated = false;
+            status = "NOT CALIBRATED: " + CAL_FILE + " unreadable (" + e.getMessage() + "). Re-run 'Turret Dual Servo Test' (A).";
+        }
+    }
+
+    /** Dashboard settings (TurretDualServoTuning) into the controller; called every loop so they are live. */
+    private void applyTuning() {
+        wrap.margin = TurretDualServoTuning.marginDeg;
+        wrap.switchGain = TurretDualServoTuning.switchGainDeg;
+        ctl.slewRate = TurretDualServoTuning.slewDegPerSec;
+        ctl.deadSlewRate = TurretDualServoTuning.deadSlewDegPerSec;
+        ctl.followCarrier = TurretDualServoTuning.followCarrier;
+        ctl.followLatency = TurretDualServoTuning.followLatencySeconds;
+        ctl.learnModel = TurretDualServoTuning.learnServoModel;
+        ctl.learnBias = TurretDualServoTuning.learnBias;
+        ctl.dynamicLead = TurretDualServoTuning.dynamicLead;
+        ctl.learnLone = TurretDualServoTuning.learnLoneOffset;
+        ctl.leashMin = TurretDualServoTuning.leashMinDeg;
+        ctl.leashFall = TurretDualServoTuning.leashFallDegPerSec;
+        ctl.leashRise = TurretDualServoTuning.leashRiseDegPerSec;
+        ctl.stallRatio = TurretDualServoTuning.stallSpeedRatio;
+        ctl.burstRatio = TurretDualServoTuning.burstSpeedRatio;
+        ctl.shiftCommandOnResync = TurretDualServoTuning.shiftCommandOnResync;
+        ctl.leash = TurretDualServoTuning.leashDeg;
+        ctl.recoverSeconds = TurretDualServoTuning.encoderRecoverSeconds;
+        ctl.giveUpSeconds = TurretDualServoTuning.encoderGiveUpSeconds;
+        ctl.minVolts = TurretDualServoTuning.encoderMinVolts;
+        ctl.confirmTol = TurretDualServoTuning.encoderConfirmTolDeg;
+        ctl.confirmLoops = TurretDualServoTuning.encoderConfirmLoops;
+        ctl.plausibleDeg = TurretDualServoTuning.encoderPlausibleDeg;
+        ctl.encoderServo = TurretDualServoTuning.encoderServo >= 0 ? TurretDualServoTuning.encoderServo : detectedCarrier;
+        if (calibrated) {
+            wrap.rawZero[0] = DualServoWrap.wrap360(baseZero[0] + TurretDualServoTuning.zeroTrim1Deg);
+            wrap.rawZero[1] = DualServoWrap.wrap360(baseZero[1] + TurretDualServoTuning.zeroTrim2Deg);
+            double slack = wrap.deadZoneSeparation() - wrap.requiredSeparation();
+            wrap.reenter = Math.max(0, Math.min(TurretDualServoTuning.reenterMarginDeg, slack / 2.0 - 1.0));
+        }
+    }
+
+    // ---- frames ------------------------------------------------------------------------------------------
+
+    private double toRaw(double turretDeg) {
+        return r0 + AxonEncoder.TURRET_DIRECTION * turretDeg * encoder.getGearRatio();
+    }
+
+    private double toTurret(double raw) {
+        return AxonEncoder.TURRET_DIRECTION * (raw - r0) / encoder.getGearRatio();
+    }
+
+    /** Declare the turret's present position to be angle 0 ("straight forward"). */
+    public void zeroHere() {
+        r0 = ctl.actual();
+        active = false;
+        publish();
+    }
+
+    // ---- commands ----------------------------------------------------------------------------------------
+
+    /** Aim the turret at angle (turret deg, any equivalent angle: the nearest one inside the travel limit is used). */
+    public void setTarget(double angle, double tol, boolean useExtraRange) {
+        if (Double.isNaN(angle) || Double.isInfinite(angle)) return;
+        requested = angle;
+        tolerance = Math.abs(tol);
+        active = true;
+    }
+
+    public void setTarget(double angle, double tol) {
+        setTarget(angle, tol, false);
+    }
+
+    /** No aim: the turret is held where it is (both servos stay powered, so the encoder stays alive). */
+    public void stop() {
+        active = false;
+    }
+
+    /** MANUAL debug: move the target with a stick, power -1..1 (MANUAL_DEG_PER_SEC at full power). */
+    public void nudge(double power, double dt) {
+        if (Math.abs(power) < 1e-3) {
+            if (active) requested = resolvedTarget;
+            return;
+        }
+        double base = active ? resolvedTarget : turretAngle;
+        requested = clampTravel(base + power * MANUAL_DEG_PER_SEC * dt);
+        active = true;
+    }
+
+    private static double wrap180(double x) {
+        return DualServoWrap.wrap180(x);
+    }
+
+    private double clampTravel(double a) {
+        if (TurretDualServoTuning.continuous) return a;
+        double lim = Math.abs(TurretDualServoTuning.limitDeg);
+        return Math.max(-lim, Math.min(lim, a));
+    }
+
+    /** The equivalent of angle (mod 360) inside the travel limit that is nearest the present angle. */
+    private double resolve(double angle) {
+        if (TurretDualServoTuning.continuous) return turretAngle + wrap180(angle - turretAngle);
+        double lim = Math.abs(TurretDualServoTuning.limitDeg);
+        double best = Double.NaN;
+        for (int n = -3; n <= 3; n++) {
+            double c = angle + 360.0 * n;
+            if (Math.abs(c) <= lim && (Double.isNaN(best) || Math.abs(c - turretAngle) < Math.abs(best - turretAngle))) best = c;
+        }
+        if (Double.isNaN(best)) best = Math.max(-lim, Math.min(lim, wrap180(angle)));      // behind the travel limits: the nearest end
+        return best;
+    }
+
+    // ---- per loop ----------------------------------------------------------------------------------------
+
+    /** Call once per loop, after the target for this loop has been set. */
+    public void update() {
+        if (!started) return;
+        double t = (System.nanoTime() - t0Nanos) / 1e9;
+        double dt = Math.max(0.001, Math.min(0.1, t - lastT));
+        lastT = t;
+        now = t;
+        applyTuning();
+
+        double reading = encoder.getRawDegrees();
+        double volts = encoder.getVoltage();
+        outValid = false;
+        if (!calibrated) {
+            ctl.observe(now, dt, reading, volts);
+            driveMount();
+        } else {
+            if (active) {
+                resolvedTarget = resolve(requested);
+                out = ctl.step(now, dt, reading, volts, toRaw(resolvedTarget));
+            } else {
+                out = ctl.step(now, dt, reading, volts, ctl.commanded());
+                resolvedTarget = turretAngle;
+            }
+            outValid = true;
+            if (out.switched) handoffs++;
+            setServos(out.on[0], out.position[0], out.on[1], out.position[1]);
+            carrotTurret = toTurret(out.carrot);
+        }
+        publish();
+    }
+
+    private void publish() {
+        turretAngle = toTurret(ctl.actual());
+        turretVelocity = AxonEncoder.TURRET_DIRECTION * ctl.velocity() / encoder.getGearRatio();
+        encoder.setExternal(turretAngle, turretVelocity);
+    }
+
+    private void setServos(boolean on0, double pos0, boolean on1, double pos1) {
+        ctl.noteOutputs(now, on0, on1);
+        sentPos[0] = on0 ? Math.max(0, Math.min(1, pos0)) : Double.NaN;
+        sentPos[1] = on1 ? Math.max(0, Math.min(1, pos1)) : Double.NaN;
+        // servos going off are switched off before any come on, so a handoff never has a moment of both fighting
+        if (!on0 && servos[0].isPwmEnabled()) servos[0].setPwmDisable();
+        if (!on1 && servos[1].isPwmEnabled()) servos[1].setPwmDisable();
+        if (on0) {
+            servos[0].setPosition(sentPos[0]);
+            if (!servos[0].isPwmEnabled()) servos[0].setPwmEnable();
+        }
+        if (on1) {
+            servos[1].setPosition(sentPos[1]);
+            if (!servos[1].isPwmEnabled()) servos[1].setPwmEnable();
+        }
+    }
+
+    // ---- state for displays and gates --------------------------------------------------------------------
+
+    public boolean isActive() {
+        return active;
+    }
+
+    /** True while the position comes from the encoder (not assumed through a servo hand-over). */
+    public boolean positionTrusted() {
+        return calibrated && !ctl.encoderDead();
+    }
+
+    public boolean atTarget() {
+        return active && calibrated && Math.abs(resolvedTarget - turretAngle) <= tolerance;
+    }
+
+    public double getTargetPosition() {
+        return resolvedTarget;
+    }
+
+    public double getActualPosition() {
+        return turretAngle;
+    }
+
+    public double getVelocity() {
+        return turretVelocity;
+    }
+
+    public double getPositionError() {
+        return resolvedTarget - turretAngle;
+    }
+
+    /** The point the servos are being told to reach (turret deg): the motion profile. */
+    public double getProfilePosition() {
+        return carrotTurret;
+    }
+
+    public double getProfileVelocity() {
+        return AxonEncoder.TURRET_DIRECTION * ctl.cmdVelocity() / encoder.getGearRatio();
+    }
+
+    /** The learned offset between command and shaft (shaft deg). */
+    public double getOutput() {
+        return ctl.bias();
+    }
+
+    /** Servo 1 position written this loop (NaN when it is off). */
+    public double getServoCommand() {
+        return sentPos[0];
+    }
+
+    public double getServoCommand2() {
+        return sentPos[1];
+    }
+
+    public boolean encoderDead() {
+        return ctl.encoderDead();
+    }
+
+    public int handoffs() {
+        return handoffs;
+    }
+
+    /** One line for the displays. */
+    public String statusLine() {
+        if (!calibrated) return status;
+        return String.format(Locale.US, "%s | servo1 %s servo2 %s | encoder %s | bias %+.1f deg", active ? "tracking" : "holding",
+                Double.isNaN(sentPos[0]) ? "off" : String.format(Locale.US, "%.3f", sentPos[0]),
+                Double.isNaN(sentPos[1]) ? "off" : String.format(Locale.US, "%.3f", sentPos[1]),
+                ctl.encoderDead() ? "BLIND (assumed)" : "ok", ctl.bias());
+    }
+}

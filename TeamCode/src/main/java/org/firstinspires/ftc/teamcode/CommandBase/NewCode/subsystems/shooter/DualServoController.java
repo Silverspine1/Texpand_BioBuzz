@@ -97,6 +97,11 @@ public class DualServoController {
     private double sentPrev, cmdVel;
     private boolean sentValid;
 
+    /** Speed of the commanded point (shaft deg/s, signed, smoothed). */
+    public double cmdVelocity() {
+        return cmdVel;
+    }
+
     public double bias() {
         return bias;
     }

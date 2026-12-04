@@ -32,9 +32,8 @@ public class ShooterController extends SubSystem {
     public AxonEncoder encoder;
     Odometry OdoMetry;
 
-    Servo turretServo1;
-    Servo turretServo2;
-    SetTurretAngle turretController;
+    /** THE turret position controller: two set-position servos (see DualServoTurret). */
+    DualServoTurret turretController;
 
     Servo hoodRaw;
 
@@ -86,9 +85,17 @@ public class ShooterController extends SubSystem {
     public double batteryVolts = 0.0;
     private VoltageSensor battery;
     private final ElapsedTime batteryTimer = new ElapsedTime();
+    private final ElapsedTime turretStatusTimer = new ElapsedTime();
 
-    public SetTurretAngle getTurretController() {
+    public DualServoTurret getTurretController() {
         return turretController;
+    }
+
+    /** Declare the turret's present position to be angle 0 (straight forward). */
+    public void zeroTurretHere() {
+        if (turretController != null) turretController.zeroHere();
+        else if (encoder != null) encoder.zeroHere();
+        ShooterTuning.turretZeroOffsetDeg = 0.0;
     }
 
     public void testTurretTo(double angleDeg) {
@@ -112,20 +119,15 @@ public class ShooterController extends SubSystem {
         if (secondMotorOn) shooterMotor2.initMotor("shooterMotor2", getOpMode().hardwareMap);
         applyBrake();
 
-        turretServo1 = getOpMode().hardwareMap.get(Servo.class, "turretServo1");
-        turretServo2 = getOpMode().hardwareMap.get(Servo.class, "turretServo2");
-
         encoder = new AxonEncoder();
         encoder.init(getOpMode().hardwareMap, "turretEncoder");
         hoodRaw = getOpMode().hardwareMap.get(Servo.class, "hoodServ");
 
-        turretController = new SetTurretAngle(
-                turretServo1,
-                turretServo2,
-                encoder,
-                220.0,    // max turret velocity, deg/s
-                1200.0    // max turret acceleration, deg/s²
-        );
+        // The two turret servos in set-position mode. Needs the calibration from the 'Turret Dual Servo Test' OpMode.
+        // At init both servos are driven to the mounting position: the turret goes to its middle (angle 0).
+        turretController = new DualServoTurret();
+        turretController.init(getOpMode().hardwareMap, encoder);
+        turretTuneSource = turretController.status();
 
         applyTuning();
         loopTimer.reset();
@@ -133,7 +135,6 @@ public class ShooterController extends SubSystem {
 
         ShotControlTuning.load();
         applyMotorDirection();
-        applyTurretTune();
         try {
             battery = getOpMode().hardwareMap.voltageSensor.iterator().next();
             batteryVolts = battery.getVoltage();
@@ -143,29 +144,6 @@ public class ShooterController extends SubSystem {
         loadReducedModel();
     }
 
-    /**
-     * Turret gains: the saved turret_tune.properties if it loads, otherwise the controller fitted to this robot's own
-     * 2026-10-30 tuner log (predictive mode; the bare constructor defaults oscillate ~6 deg peak-to-peak in the rig).
-     * ShotControlTuning.turretKPos then softens the position gain.
-     */
-    private void applyTurretTune() {
-        TurretTune t = TurretTune.load();
-        if (t != null) {
-            turretTuneSource = "saved turret_tune.properties";
-        } else {
-            t = new TurretTune();
-            t.kS = 0.0284; t.kV = 0.0005; t.kA = 0.0; t.kP = 0.001; t.kVelocityFeedback = 0.0;
-            t.maxCorrection = 0.14; t.maxVelocity = 236; t.maxAcceleration = 2200; t.latency = 0.0;
-            t.brakeAware = true; t.brakeDelayScale = 1.0;
-            t.plantDelay = 0.045; t.plantAccel = 1500; t.plantDecel = 1500; t.kPos = 15; t.decelSafety = 0.8;
-            t.ffSpeed = new double[]{0, 103, 150, 228, 315};
-            t.ffPower = new double[]{0.0284, 0.0428, 0.0568, 0.0801, 0.1174};
-            turretTuneSource = "BUILT-IN fit (no valid turret_tune.properties on the hub)";
-        }
-        if (ShotControlTuning.turretKPos > 0) t.kPos = ShotControlTuning.turretKPos;
-        turretTuneSource += ", kPos " + t.kPos + (t.brakeAware ? ", predictive" : ", profile mode");
-        t.applyTo(turretController);
-    }
 
     /**
      * Loads the model {@code ShotControlTuning.modelFile}: from /sdcard/FIRST/settings/ when a file of that name was pushed
@@ -213,8 +191,7 @@ public class ShooterController extends SubSystem {
      */
     public void zeroTurretAtStart() {
         if (!ShooterTuning.assumeTurretForwardAtStart || encoder == null) return;
-        encoder.zeroHere();
-        ShooterTuning.turretZeroOffsetDeg = 0.0;
+        zeroTurretHere();
         if (turretController != null) turretController.stop();
     }
 
@@ -300,12 +277,8 @@ public class ShooterController extends SubSystem {
         }
 
         if (turretDebugMode == TurretDebugMode.MANUAL) {
-            if (lastTurretDebugMode != TurretDebugMode.MANUAL) {
-                turretController.stop();
-            }
-            double cmd = Math.max(0, Math.min(1, 0.5 + manualTurretPower));
-            turretServo1.setPosition(manualServoSelect == ServoSelect.SERVO2_ONLY ? 0.5 : cmd);
-            turretServo2.setPosition(manualServoSelect == ServoSelect.SERVO1_ONLY ? 0.5 : cmd);
+            // set-position servos have no 'power': the stick moves the target (DualServoTurret.MANUAL_DEG_PER_SEC at full stick)
+            turretController.nudge(manualTurretPower, dt);
             stopFlywheel();
 
         } else if (turretDebugMode == TurretDebugMode.CLOSED_LOOP) {
@@ -346,8 +319,10 @@ public class ShooterController extends SubSystem {
 
         lastTurretDebugMode = turretDebugMode;
 
-        if (turretDebugMode != TurretDebugMode.MANUAL) {
-            turretController.update();
+        turretController.update();
+        if (turretStatusTimer.seconds() > 0.5) {           // for the displays (ShotDebug "turret gains" line)
+            turretStatusTimer.reset();
+            turretTuneSource = turretController.statusLine();
         }
 
         ((OpModeEX) getOpMode()).profiler.recordDuration(LoopProfiler.TURRET, System.nanoTime() - start);
@@ -363,7 +338,7 @@ public class ShooterController extends SubSystem {
 
 
     /**
-     * REDUCED targeter path: the same turret controller (SetTurretAngle) and flywheel loop as before, with the rpm,
+     * REDUCED targeter path: the turret controller (DualServoTurret) and flywheel loop, with the rpm,
      * hood and turret set-points from the velocity-compensated aim table. Solves at ShotControlTuning.solvePeriodMs
      * (the turret's tuned command period); the fire gate is evaluated every loop.
      */

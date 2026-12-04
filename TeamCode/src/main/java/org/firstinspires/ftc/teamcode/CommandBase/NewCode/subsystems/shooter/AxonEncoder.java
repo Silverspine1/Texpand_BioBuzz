@@ -47,8 +47,25 @@ public class AxonEncoder implements SetTurretAngle.Sensor {
         return (encoder.getVoltage() / maxVoltage * 360) + offset;
     }
 
+    // External mode: the turret is driven by the two set-position servos (DualServoTurret), and the encoder dies while
+    // its servo is switched off, so the turret angle and speed come from DualServoTurret, which keeps an estimate through
+    // those gaps. Everything that reads getTurretAngle() / getVelocity() then gets the estimate.
+    private boolean useExternal = false;
+    private double externalAngle = 0, externalVelocity = 0;
+
+    public void setExternal(double angleDeg, double velocityDegPerSec) {
+        useExternal = true;
+        externalAngle = angleDeg;
+        externalVelocity = velocityDegPerSec;
+    }
+
+    public boolean isExternal() {
+        return useExternal;
+    }
+
     /** Call exactly once per loop. */
     public void UpdatePosition() {
+        if (useExternal) return;
         double position = getPosition();
         difference = position - previousAngle;
 
@@ -97,11 +114,13 @@ public class AxonEncoder implements SetTurretAngle.Sensor {
 
     /** Turret angle in degrees. */
     public double getTurretAngle(){
+        if (useExternal) return externalAngle;
         return toTurretDegrees(totalPosition);
     }
 
     /** Turret velocity in degrees per second (the turret itself, not the servo). */
     public double getVelocity() {
+        if (useExternal) return externalVelocity;
         return toTurretDegrees(degreesPerSecond);
     }
 

@@ -9,7 +9,7 @@ import org.firstinspires.ftc.teamcode.CommandBase.NewCode.subsystems.Drive.Pathi
 import org.firstinspires.ftc.teamcode.CommandBase.NewCode.subsystems.Intake.intakeHardware_doubleBot;
 import org.firstinspires.ftc.teamcode.CommandBase.NewCode.subsystems.shooter.AxonEncoder;
 import org.firstinspires.ftc.teamcode.CommandBase.NewCode.subsystems.shooter.ReducedShotController;
-import org.firstinspires.ftc.teamcode.CommandBase.NewCode.subsystems.shooter.SetTurretAngle;
+import org.firstinspires.ftc.teamcode.CommandBase.NewCode.subsystems.shooter.DualServoTurret;
 import org.firstinspires.ftc.teamcode.CommandBase.NewCode.subsystems.shooter.ShotDriveGovernor;
 import org.firstinspires.ftc.teamcode.CommandBase.NewCode.subsystems.shooter.ShotHold;
 import org.firstinspires.ftc.teamcode.CommandBase.NewCode.subsystems.shooter.ShooterController;
@@ -153,20 +153,8 @@ public class Test_tele extends OpModeEX {
         }
 
         AxonEncoder encoder = shooterController.encoder;
-        SetTurretAngle turret = shooterController.getTurretController();
-
-        turret.setGains(
-                TurretTuning.kS,
-                TurretTuning.kV,
-                TurretTuning.kA,
-                TurretTuning.kP,
-                TurretTuning.kVelocityFeedback,
-                TurretTuning.maxCorrection
-        );
-        turret.setConstraints(TurretTuning.maxVelocity, TurretTuning.maxAcceleration);
-        turret.setLatencyCompensation(TurretTuning.latency);
-        turret.setPlant(TurretTuning.plantDelay, TurretTuning.plantAccel, TurretTuning.plantDecel, TurretTuning.kPos, TurretTuning.decelSafety);
-        turret.setBrakeAware(TurretTuning.brakeAware, TurretTuning.brakeDelayScale);
+        // the turret is two set-position servos now (DualServoTurret): its settings are TurretDualServoTuning (Dashboard)
+        DualServoTurret turret = shooterController.getTurretController();
 
         turretDebugControls();
         trackMove(encoder, turret);
@@ -221,6 +209,7 @@ public class Test_tele extends OpModeEX {
             telemetry.addData("servo select", shooterController.manualServoSelect);
             telemetry.addData("manual power", "%.2f  (servo cmd %.2f)", shooterController.manualTurretPower, 0.5 + shooterController.manualTurretPower);
             telemetry.addData("DIRECTION", turretDirectionVerdict);
+            telemetry.addData("turret (set-position servos)", turret.statusLine());
             telemetry.addData("ctrl active / atTarget", turret.isActive() + " / " + turret.atTarget());
             telemetry.addData("ctrl target (deg)", "%.1f", turret.getTargetPosition());
             telemetry.addData("ctrl profile pos/vel", "%.1f / %.1f", turret.getProfilePosition(), turret.getProfileVelocity());
@@ -337,7 +326,7 @@ public class Test_tele extends OpModeEX {
         }
 
         if (!lastGamepad1.b && currentGamepad1.b) {
-            shooterController.encoder.resetTurretAngle();
+            shooterController.zeroTurretHere();
         }
 
         if (!lastGamepad1.dpad_up && currentGamepad1.dpad_up) {
@@ -376,7 +365,7 @@ public class Test_tele extends OpModeEX {
         shooterController.testTurretTo(angle);
     }
 
-    private void trackMove(AxonEncoder encoder, SetTurretAngle turret) {
+    private void trackMove(AxonEncoder encoder, DualServoTurret turret) {
         if (!moveInProgress) {
             return;
         }
@@ -392,7 +381,7 @@ public class Test_tele extends OpModeEX {
         }
     }
 
-    private void sendDashboardGraph(AxonEncoder encoder, SetTurretAngle turret) {
+    private void sendDashboardGraph(AxonEncoder encoder, DualServoTurret turret) {
         if (packetTimer.milliseconds() < 33) {
             return;
         }
