@@ -59,6 +59,9 @@ public class ShooterController extends SubSystem {
     /** Direction applied to the flywheel motor, and: power > 0.3 but the measured rpm negative (wrong motor direction or encoder sign). */
     public boolean appliedReversed = false, flywheelBackwards = false;
     public boolean targeting = false;
+    /** Raw shooter test: hold the flywheel at manualRpm and the turret at 0 (see execute()). Off in every normal OpMode. */
+    public boolean manualShot = false;
+    public double manualRpm = 0;
     private boolean ranTargeting;
 
     public enum TurretDebugMode { OFF, MANUAL, CLOSED_LOOP }
@@ -283,6 +286,19 @@ public class ShooterController extends SubSystem {
 
         } else if (turretDebugMode == TurretDebugMode.CLOSED_LOOP) {
             stopFlywheel();
+
+        } else if (manualShot) {
+            // RAW SHOOTER TEST (ManualShotTest): the flywheel holds manualRpm, the turret is held straight forward (0), the hood is
+            // set by hand (ShotControlTuning.hoodDebug). No aiming, no model, no fire gate.
+            targetRPM = Math.max(0, manualRpm);
+            turretController.setTarget(0.0, 1.0, false);
+            flywheelPower = flywheel.update(targetRPM, RPM, dt);
+            shooterMotor.update(flywheelPower);
+            if (secondMotorOn) shooterMotor2.update(flywheelPower);
+            lastTurretCmd = Double.NaN;
+            reduced.reset();
+            reducedActive = false;
+            reducedWasActive = false;
 
         } else if (targeting) {
             ranTargeting = true;
