@@ -40,8 +40,13 @@ public class VisionConfig {
     // ---------------------------------------------------------------- camera
     public static String BACK_CAMERA_NAME = "Webcam 1";
     public static String FRONT_CAMERA_NAME = "Webcam 2";
-    /** Manual exposure (ms) and gain; lower exposure = less motion blur. */
-    public static double EXPOSURE_MS = 10, GAIN = 5;
+    /**
+     * true = the camera's own auto exposure and gain (what a PC shows; the default). false = manual EXPOSURE_MS and GAIN below.
+     * Manual exposure longer than one frame (about 33 ms) lowers the camera frame rate: 100 ms = at most 10 fps, 500 ms = 2 fps.
+     * Too short gives the dark picture. The supported range is shown in the telemetry (EXTRA_TELEMETRY).
+     */
+    public static boolean EXPOSURE_AUTO = true;
+    public static double EXPOSURE_MS = 20, GAIN = 100;
     /** Capture size. The mounts were designed for 1280 x 960 (4:3); smaller 4:3 sizes work but see less far. */
     public static int CAPTURE_WIDTH = 1280, CAPTURE_HEIGHT = 960;
 }
