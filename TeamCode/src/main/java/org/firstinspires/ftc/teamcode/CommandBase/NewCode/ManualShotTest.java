@@ -67,8 +67,8 @@ public class ManualShotTest extends OpModeEX {
         ShotControlTuning.hoodDebugPos = hoodPos;
 
         // ---- drive (the same call as the normal TeleOp) ----
-        driveBase.driveFieldCentric(-gamepad1.right_stick_y, gamepad1.right_stick_x,
-                gamepad1.left_trigger - gamepad1.right_trigger,
+        driveBase.driveFieldCentric(-(gamepad1.right_stick_y)/2.5, (gamepad1.right_stick_x)/2.5,
+                (gamepad1.left_trigger - gamepad1.right_trigger)/2.5,
                 odometry.Heading(), ShotControlTuning.blueAlliance, ShotControlTuning.fieldDriveOffsetDeg);
         IntakeHardware.Vertical = driveBase.vertical;
 

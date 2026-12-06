@@ -111,7 +111,7 @@ public class DualServoTurret {
     private boolean startupFault = false;
     private String startupNote = "";
     /** Startup deviations beyond this are corrected for; beyond maxCorrection the other servo is not used at all. */
-    private static final double STARTUP_TOLERANCE_DEG = 2.5, STARTUP_MAX_CORRECTION_DEG = 60, STARTUP_CARRIER_MAX_DEG = 40;
+    private static final double STARTUP_TOLERANCE_DEG = 5, STARTUP_MAX_CORRECTION_DEG = 80, STARTUP_CARRIER_MAX_DEG = 60;
 
     private double expectedRaw(int servo) {
         return DualServoWrap.wrap360(wrap.rawZero[servo] + wrap.dir[servo] * mountPos(servo) * wrap.range[servo]);
