@@ -1,0 +1,101 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>fastvision test viewer</title>
+<style>
+ body{background:#111;color:#ddd;font:13px/1.35 Consolas,monospace;margin:8px}
+ .row{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-start}
+ canvas{background:#000;border:1px solid #333}
+ label{margin-right:12px;white-space:nowrap;cursor:pointer}
+ .box{background:#1b1b1b;border:1px solid #333;padding:6px 10px;margin-bottom:6px}
+ .k{color:#8cf} input[type=range]{width:420px}
+ h3{margin:2px 0 6px;font-size:13px;color:#fc6}
+</style></head><body>
+<div class="box"><b>Vision test viewer</b> &mdash; simulated feed (own ray-caster, real camera mounts). Toggle what is drawn:<br>
+ <label><input type="checkbox" id="balls" checked>balls</label>
+ <label><input type="checkbox" id="robots" checked>robots (boxes)</label>
+ <label><input type="checkbox" id="contacts">robot floor contacts</label>
+ <label><input type="checkbox" id="tags" checked>AprilTags</label>
+ <label><input type="checkbox" id="tagids" checked>tag ids</label>
+ <label><input type="checkbox" id="camfix" checked>tag pose fix (map)</label>
+ <label><input type="checkbox" id="loc" checked>predicted pose (map)</label>
+ <label><input type="checkbox" id="odom">odometry only (map)</label>
+ <label><input type="checkbox" id="truth" checked>ground truth (map)</label>
+ <label><input type="checkbox" id="timing" checked>timing</label>
+ <br>cameras: <label><input type="checkbox" id="cam0" checked>BACK</label><label><input type="checkbox" id="cam1" checked>FRONT</label>
+ <button id="play">play</button> frame <span id="fi">0</span> <input type="range" id="sl" min="0" max="0" value="0">
+</div>
+<div class="row">
+ <div><canvas id="c0" width="640" height="480"></canvas><canvas id="c1" width="640" height="480"></canvas></div>
+ <div><canvas id="map" width="480" height="480"></canvas><div class="box" id="info"></div></div>
+</div>
+<script>
+const DATA = /*DATA*/;
+const F = DATA.frames, N = F.length;
+const $ = id => document.getElementById(id);
+$('sl').max = N - 1;
+const imgs = {};
+function img(name, i){const k=name+i;if(!imgs[k]){const im=new Image();im.src='frames/'+name+'_'+String(i).padStart(3,'0')+'.jpg';im.onload=()=>draw();imgs[k]=im;}return imgs[k];}
+const NAMES=['BACK','FRONT'];
+function dec(o){ // decode the flat result array
+  const r={nb:o[2],nr:o[3],nt:o[4],pose:o[5]?{x:o[16],y:o[17],th:o[18],rms:o[19],sx:o[20],sy:o[21],sth:o[22],nt:o[23]}:null,
+   tm:{total:o[6],spans:o[7],gather:o[8],balls:o[9],robots:o[10],tags:o[11],active:o[12],grid:o[13]},est:{x:o[24],y:o[25],th:o[26]},sig:o[27],fixes:o[28],balls:[],robots:[],tags:[]};
+  for(let i=0;i<r.nb;i++){const p=32+i*12;r.balls.push({u:o[p],v:o[p+1],rad:o[p+2],range:o[p+3],fx:o[p+6],fy:o[p+7],n:o[p+8]});}
+  for(let i=0;i<r.nr;i++){const p=416+i*48;const b=[];for(let k=0;k<8;k++)b.push([o[p+8+2*k],o[p+9+2*k]]);
+    const nc=Math.min(11,o[p+46]);const c=[];for(let k=0;k<nc;k++)c.push([o[p+24+2*k],o[p+25+2*k]]);
+    r.robots.push({bearing:o[p],range:o[p+1],width:o[p+2],fx:o[p+3],fy:o[p+4],yaw:o[p+5],al:o[p+6],conf:o[p+7],box:b,contacts:c});}
+  for(let i=0;i<r.nt;i++){const p=800+i*20;const c=[];for(let k=0;k<4;k++)c.push([o[p+4+2*k],o[p+5+2*k]]);
+    r.tags.push({id:o[p],ham:o[p+1],rot:o[p+2],used:o[p+3],c:c,ctr:[o[p+12],o[p+13]]});}
+  return r;}
+const PN=['spans','balls: seed lattice','balls: window fetch','balls: runs','balls: link','balls: components+out','robots: coarse','robots: HIVE hull mask','robots: frame mask','robots: floor model','robots: classify','robots: column scan','robots: group+box','tags: lattice','tags: resample','tags: threshold+components','tags: decode','tags: pose solve','tags: clusters tried (n)','tags: patch pixels (n)','balls: runs (n)','robots: contacts (n)','image cells read (n)'];
+const D=F.map(f=>f.cams.map(c=>{const r=dec(c.out);r.prof=[];for(let k=0;k<23;k++)r.prof.push(c.out[1100+k]);return r;}));
+function line(g,a,b){if(!isFinite(a[0])||!isFinite(b[0]))return;g.beginPath();g.moveTo(a[0]/2,a[1]/2);g.lineTo(b[0]/2,b[1]/2);g.stroke();}
+function drawCam(ci,i){
+  const cv=$('c'+ci),g=cv.getContext('2d');
+  if(!$('cam'+ci).checked){cv.style.display='none';return;}cv.style.display='';
+  const im=img(NAMES[ci],i);g.clearRect(0,0,640,480);if(im.complete&&im.naturalWidth)g.drawImage(im,0,0,640,480);
+  const r=D[i][ci];g.lineWidth=2;g.font='13px Consolas';
+  if($('balls').checked){g.strokeStyle='#0ff';for(const b of r.balls){g.beginPath();g.arc(b.u/2,b.v/2,Math.max(3,b.rad/2)+2,0,6.3);g.stroke();
+    if(b.n>1){g.fillStyle='#0ff';g.fillText('x'+b.n,b.u/2+6,b.v/2-6);}}}
+  if($('robots').checked){for(const b of r.robots){g.strokeStyle=b.al>0?'#f44':b.al<0?'#48f':'#f0f';
+    const e=[[0,1],[1,2],[2,3],[3,0],[4,5],[5,6],[6,7],[7,4],[0,4],[1,5],[2,6],[3,7]];for(const [p,q] of e)line(g,b.box[p],b.box[q]);
+    g.fillStyle=g.strokeStyle;const t=b.box[4];if(isFinite(t[0]))g.fillText(b.range.toFixed(0)+'in',t[0]/2,t[1]/2-4);}}
+  if($('contacts').checked){g.fillStyle='#ff0';for(const b of r.robots)for(const c of b.contacts)g.fillRect(c[0]/2-2,c[1]/2-2,4,4);}
+  if($('tags').checked){for(const t of r.tags){g.strokeStyle=t.used?'#0f0':'#f80';g.beginPath();for(let k=0;k<4;k++){const a=t.c[k];if(k==0)g.moveTo(a[0]/2,a[1]/2);else g.lineTo(a[0]/2,a[1]/2);}g.closePath();g.stroke();
+    if($('tagids').checked){g.fillStyle='#0f0';g.fillText(t.id,t.ctr[0]/2+8,t.ctr[1]/2-8);}}}
+  g.fillStyle='#fff';g.fillText(NAMES[ci],6,16);
+}
+const S=3.2,OX=240,OY=240;const mx=x=>OX+x*S,my=y=>OY-y*S;
+function sq(g,x,y,th,hx,hy,col,fill){g.save();g.translate(mx(x),my(y));g.rotate(-th);g.strokeStyle=col;g.fillStyle=col;g.lineWidth=2;
+  g.strokeRect(-hx*S,-hy*S,2*hx*S,2*hy*S);g.beginPath();g.moveTo(0,0);g.lineTo(hx*S,0);g.stroke();if(fill){g.globalAlpha=.25;g.fillRect(-hx*S,-hy*S,2*hx*S,2*hy*S);}g.restore();}
+function drawMap(i){
+  const g=$('map').getContext('2d');g.clearRect(0,0,480,480);g.strokeStyle='#555';g.lineWidth=1;g.strokeRect(mx(-70.5),my(70.5),141*S,141*S);
+  g.strokeStyle='#357';g.strokeRect(mx(-24.7),my(19.5),49.4*S,39*S);
+  const f=F[i];
+  if($('truth').checked){for(const b of f.balls){g.fillStyle='#665';g.fillRect(mx(b[0])-2,my(b[1])-2,4,4);}
+    for(const b of f.bots)sq(g,b[0],b[1],b[2],9,9,'#888',false);sq(g,f.own[0],f.own[1],f.own[2],8.95,6.55,'#fff',false);}
+  if($('odom').checked)sq(g,f.odom[0],f.odom[1],f.odom[2],8.95,6.55,'#fa0',false);
+  for(let ci=0;ci<2;ci++){if(!$('cam'+ci).checked)continue;const r=D[i][ci];
+    if($('balls').checked)for(const b of r.balls){g.fillStyle='#0ff';g.beginPath();g.arc(mx(b.fx),my(b.fy),3,0,6.3);g.fill();}
+    if($('robots').checked)for(const b of r.robots)sq(g,b.fx,b.fy,b.yaw,9,9,b.al>0?'#f44':b.al<0?'#48f':'#f0f',true);
+    if($('camfix').checked&&r.pose)sq(g,r.pose.x,r.pose.y,r.pose.th,8.95,6.55,ci?'#6f6':'#0c8',false);}
+  const r0=D[i][0];if($('loc').checked)sq(g,r0.est.x,r0.est.y,r0.est.th,8.95,6.55,'#4f4',true);
+}
+function info(i){
+  const f=F[i];let h='';
+  const err=(x,y)=>Math.hypot(x-f.own[0],y-f.own[1]).toFixed(2);
+  h+='<h3>pose error vs truth [in]</h3>odometry <span class=k>'+err(f.odom[0],f.odom[1])+'</span> &nbsp; predicted (localizer) <span class=k>'+err(D[i][0].est.x,D[i][0].est.y)+'</span><br>';
+  for(let ci=0;ci<2;ci++){const r=D[i][ci];h+=NAMES[ci]+': tag fix '+(r.pose?'<span class=k>'+err(r.pose.x,r.pose.y)+'</span> in, '+r.pose.nt+' tags, rms '+r.pose.rms.toFixed(2)+' px':'none')+'<br>';}
+  if($('timing').checked){h+='<h3>host time per frame [us] (not the hub)</h3>';for(let ci=0;ci<2;ci++){const t=D[i][ci].tm;h+=NAMES[ci]+' total <span class=k>'+t.total.toFixed(0)+'</span> | gather '+t.gather.toFixed(0)+' balls '+t.balls.toFixed(0)+' robots '+t.robots.toFixed(0)+' tags '+t.tags.toFixed(0)+' | cells '+t.active.toFixed(0)+'/'+t.grid.toFixed(0)+'<br>';}}
+  if($('timing').checked){h+='<h3>where the time goes (us, camera '+(+$('cam1').checked&&!$('cam0').checked?'FRONT':'BACK')+')</h3><table>';const pr=D[i][(+$('cam1').checked&&!$('cam0').checked)?1:0].prof;for(let k=0;k<23;k++){if(pr[k]>0)h+='<tr><td>'+PN[k]+'</td><td style="text-align:right"><span class=k>'+pr[k].toFixed(0)+'</span></td></tr>';}h+='</table>';}
+  h+='<h3>counts</h3>';for(let ci=0;ci<2;ci++){const r=D[i][ci];h+=NAMES[ci]+': balls '+r.nb+', robots '+r.nr+', tags '+r.nt+'<br>';}
+  h+='<h3>truth</h3>balls '+f.balls.length+', robots '+f.bots.length+', HIVE tipped red/blue '+f.tipped.join('/')+'<br>localizer sigma '+D[i][0].sig.toFixed(1)+' in, fixes '+D[i][0].fixes;
+  $('info').innerHTML=h;
+}
+let cur=0,playing=false;
+function draw(){drawCam(0,cur);drawCam(1,cur);drawMap(cur);info(cur);$('fi').textContent=cur+'/'+(N-1);$('sl').value=cur;}
+$('sl').oninput=e=>{cur=+e.target.value;draw();};
+for(const id of ['balls','robots','contacts','tags','tagids','camfix','loc','odom','truth','timing','cam0','cam1'])$(id).onchange=draw;
+$('play').onclick=()=>{playing=!playing;$('play').textContent=playing?'pause':'play';};
+setInterval(()=>{if(playing){cur=(cur+1)%N;draw();}},100);
+for(let i=0;i<N;i++){img('BACK',i);img('FRONT',i);}
+draw();
+</script></body></html>

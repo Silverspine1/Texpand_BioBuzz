@@ -230,7 +230,9 @@ public class Odometry extends SubSystem {
                 // pose written this loop: the bulk read below would still be the old pose
                 if (applyPendingPose() || posePending) return;
 
+                long tPin = LoopProfiler.t();
                 odo.update();
+                LoopProfiler.add(LoopProfiler.ODO_PINPOINT, tPin);
 
                 // Store previous velocities for Pinpoint acceleration calculation
                 double previousXVelocity = XVelocity;

@@ -167,10 +167,12 @@ public class DriveBase extends SubSystem implements PathLog.Extras {
                 } else {
                     m0 = lfT; m1 = rfT; m2 = 0; m3 = 0;
                 }
+                long tMot = LoopProfiler.t();
                 LF.update(m0);
                 RF.update(m1);
                 LB.update(m2);
                 RB.update(m3);
+                LoopProfiler.add(LoopProfiler.DRV_MOTOR_WRITE, tMot);
                 ((OpModeEX) getOpMode()).profiler.recordDuration(LoopProfiler.DRIVE_BASE, System.nanoTime() - start);
             },
             () -> true);

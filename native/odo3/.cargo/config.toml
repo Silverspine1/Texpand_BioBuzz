@@ -1,0 +1,5 @@
+# Control Hub: RK3328, 4x Cortex-A53, Android 7.1 (API 25). NDK r27c extracted to C:/Temp/ndk/x
+# (temporary location; change this path if the NDK is moved).
+[target.aarch64-linux-android]
+linker = "C:/Temp/ndk/x/android-ndk-r27c/toolchains/llvm/prebuilt/windows-x86_64/bin/aarch64-linux-android24-clang.cmd"
+rustflags = ["-C", "target-cpu=cortex-a53"]

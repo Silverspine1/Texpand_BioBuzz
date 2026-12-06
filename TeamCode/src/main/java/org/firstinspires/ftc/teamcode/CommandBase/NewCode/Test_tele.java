@@ -3,6 +3,8 @@ package org.firstinspires.ftc.teamcode.CommandBase.NewCode;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 import com.qualcomm.robotcore.util.ElapsedTime;
 
+import org.firstinspires.ftc.teamcode.CommandBase.LoopProfiler;
+
 import org.firstinspires.ftc.teamcode.CommandBase.NewCode.subsystems.Drive.Drivebase.FieldDrive;
 import org.firstinspires.ftc.teamcode.CommandBase.NewCode.subsystems.Drive.Pathing.PathingUtility.RobotPower;
 import org.firstinspires.ftc.teamcode.CommandBase.NewCode.subsystems.Drive.Pathing.PathingValues;
@@ -170,6 +172,7 @@ public class Test_tele extends OpModeEX {
         if (!lastGamepad2.left_stick_button && currentGamepad2.left_stick_button) detailed = !detailed;
         shooterController.manualFlywheelPower = gamepad2.right_trigger;
         reducedShotControls();
+        long tTele = LoopProfiler.t();     // everything below builds the telemetry lines: timed as tele_build in the loop log
         telemetry.addData("intake ball count",IntakeHardware.Count );
 
 
@@ -234,7 +237,7 @@ public class Test_tele extends OpModeEX {
             telemetry.addData("loop time (ms)", "%.1f", loop);
         }
         ShotDebug.goalBlock(shooterController, telemetry::addData);
-
+        LoopProfiler.add(LoopProfiler.TELE_BUILD, tTele);
 
     }
 
