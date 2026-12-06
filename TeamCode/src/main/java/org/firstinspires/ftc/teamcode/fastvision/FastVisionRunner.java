@@ -43,6 +43,10 @@ public final class FastVisionRunner {
         public volatile double latencyMs;           // frame arrival -> result
         public volatile double computeMs;           // sum of the job times of the last frame (all threads)
         public volatile long dropped, badSize, errors;
+        /** Mean brightness (0-255) of the centre of the frame as delivered by the camera, and its format: tells a dark CAMERA from a dark display. */
+        public volatile double meanLuma = Double.NaN;
+        public volatile int frameCols, frameRows, frameChannels;
+        private long frames;
         public volatile int lastError;
     }
 
@@ -80,6 +84,9 @@ public final class FastVisionRunner {
     private final FastVision.Result[] latest = new FastVision.Result[2];
     private final Mat[] display = {new Mat(), new Mat()};
     private final long[] lastDisplayNs = new long[2];
+    /** Full-opacity alpha plane for the display copy: camera frames can arrive with an alpha channel that is not 255, which a bitmap
+     *  draws see-through (a dark picture over the Dashboard's dark background). The detection ignores alpha. */
+    private final Mat opaque = new Mat(480, 640, CvType.CV_8UC1, new org.opencv.core.Scalar(255));
 
     private Thread[] workers = new Thread[0];
     private volatile boolean running;
@@ -198,6 +205,13 @@ public final class FastVisionRunner {
         if (dst == null || dst.type() != type) dst = new Mat();
         frame.copyTo(dst);
         st.cameraFps.tick();
+        st.frameCols = frame.cols();
+        st.frameRows = frame.rows();
+        st.frameChannels = frame.channels();
+        if (++st.frames % 15 == 1) {
+            org.opencv.core.Scalar m = org.opencv.core.Core.mean(frame.submat(h / 2 - 120, h / 2 + 120, w / 2 - 160, w / 2 + 160));
+            st.meanLuma = (m.val[0] + m.val[1] + m.val[2]) / 3.0;
+        }
         synchronized (lock) {
             Slot s = slots[cam];
             if (s.pending != null) {
@@ -344,6 +358,7 @@ public final class FastVisionRunner {
             synchronized (display[c]) {
                 Imgproc.resize(x.mat, display[c], new Size(640, 480), 0, 0, Imgproc.INTER_AREA);
                 if (display[c].channels() == 3) Imgproc.cvtColor(display[c], display[c], Imgproc.COLOR_RGB2RGBA);
+                org.opencv.core.Core.insertChannel(opaque, display[c], 3);
             }
         }
         synchronized (lock) {

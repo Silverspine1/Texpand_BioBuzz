@@ -25,6 +25,12 @@ final class LiveCameras {
     final String[] status = {"off", "off"};
     private final boolean[] controlsApplied = new boolean[2];
     private double appliedExposure = Double.NaN, appliedGain = Double.NaN;
+    private boolean appliedAuto;
+    /** Supported ranges as the camera reports them (ms, gain units) for the telemetry; null until streaming. */
+    final String[] ranges = {"", ""};
+    /** What the camera reports back: mode, exposure, gain (read every 0.5 s while streaming). */
+    final String[] readback = {"", ""};
+    private long lastReadNs;
 
     LiveCameras(FastVisionRunner runner) {
         this.runner = runner;
@@ -58,7 +64,7 @@ final class LiveCameras {
 
     /** Every loop: manual exposure / gain once streaming (and again when they change); camera state text. */
     void update() {
-        boolean changed = appliedExposure != VisionConfig.EXPOSURE_MS || appliedGain != VisionConfig.GAIN;
+        boolean changed = appliedAuto != VisionConfig.EXPOSURE_AUTO || appliedExposure != VisionConfig.EXPOSURE_MS || appliedGain != VisionConfig.GAIN;
         for (int cam = 0; cam < 2; cam++) {
             VisionPortal p = portals[cam];
             if (p == null) continue;
@@ -67,16 +73,44 @@ final class LiveCameras {
             if (st == VisionPortal.CameraState.STREAMING && (changed || !controlsApplied[cam])) {
                 try {
                     ExposureControl ex = p.getCameraControl(ExposureControl.class);
-                    if (ex.getMode() != ExposureControl.Mode.Manual) ex.setMode(ExposureControl.Mode.Manual);
-                    ex.setExposure((long) VisionConfig.EXPOSURE_MS, TimeUnit.MILLISECONDS);
-                    p.getCameraControl(GainControl.class).setGain((int) VisionConfig.GAIN);
+                    GainControl gc = p.getCameraControl(GainControl.class);
+                    ranges[cam] = String.format(java.util.Locale.US, "exposure %d..%d ms, gain %d..%d",
+                            ex.getMinExposure(TimeUnit.MILLISECONDS), ex.getMaxExposure(TimeUnit.MILLISECONDS), gc.getMinGain(), gc.getMaxGain());
+                    if (VisionConfig.EXPOSURE_AUTO) {
+                        // the camera's own exposure and gain (as on a PC); the gain is left alone
+                        if (ex.isModeSupported(ExposureControl.Mode.ContinuousAuto)) ex.setMode(ExposureControl.Mode.ContinuousAuto);
+                        else if (ex.isModeSupported(ExposureControl.Mode.Auto)) ex.setMode(ExposureControl.Mode.Auto);
+                    } else {
+                        if (ex.getMode() != ExposureControl.Mode.Manual) ex.setMode(ExposureControl.Mode.Manual);
+                        long ms = Math.max(ex.getMinExposure(TimeUnit.MILLISECONDS), Math.min(ex.getMaxExposure(TimeUnit.MILLISECONDS), (long) VisionConfig.EXPOSURE_MS));
+                        ex.setExposure(ms, TimeUnit.MILLISECONDS);
+                        int g = Math.max(gc.getMinGain(), Math.min(gc.getMaxGain(), (int) VisionConfig.GAIN));
+                        gc.setGain(g);
+                    }
                     controlsApplied[cam] = true;
                 } catch (Exception e) {
                     status[cam] = "STREAMING (exposure/gain not applied: " + e.getMessage() + ")";
                 }
             }
         }
+        long now = System.nanoTime();
+        if (now - lastReadNs > 500_000_000L) {
+            lastReadNs = now;
+            for (int cam = 0; cam < 2; cam++) {
+                VisionPortal p = portals[cam];
+                if (p == null || p.getCameraState() != VisionPortal.CameraState.STREAMING) continue;
+                try {
+                    ExposureControl ex = p.getCameraControl(ExposureControl.class);
+                    GainControl gc = p.getCameraControl(GainControl.class);
+                    readback[cam] = String.format(java.util.Locale.US, "camera reports: exposure mode %s, exposure %d ms, gain %d",
+                            ex.getMode(), ex.getExposure(TimeUnit.MILLISECONDS), gc.getGain());
+                } catch (Exception e) {
+                    readback[cam] = "camera controls not readable: " + e.getMessage();
+                }
+            }
+        }
         if (changed) {
+            appliedAuto = VisionConfig.EXPOSURE_AUTO;
             appliedExposure = VisionConfig.EXPOSURE_MS;
             appliedGain = VisionConfig.GAIN;
         }

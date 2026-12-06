@@ -331,7 +331,15 @@ public class VisionTestTele extends LinearOpMode {
             if ((cam == 0 && !back) || (cam == 1 && !front)) continue;
             FastVisionRunner.CamStats st = runner.stats[cam];
             telemetry.addLine("----- " + CAM[cam] + " camera -----");
-            telemetry.addData(CAM[cam] + " FPS", "%.1f vision  (camera %.1f, latency %.0f ms)", st.visionFps.get(), st.cameraFps.get(), st.latencyMs);
+            // PROCESSING speed first: ms the vision needs for one frame and the frame rate that would allow; then what is really processed live
+            double procMs = st.computeMs;
+            telemetry.addData(CAM[cam] + " PROCESSING", "%.1f ms/frame = up to %.0f fps (%d core%s: the two jobs of a frame run in parallel)   live %.1f fps processed (camera delivers %.1f)",
+                    procMs, procMs > 0 ? 1000.0 / procMs : 0, VisionConfig.CORES, VisionConfig.CORES == 1 ? "" : "s", st.visionFps.get(), st.cameraFps.get());
+            if (VisionConfig.FEED == 0) {
+                // DIAGNOSIS of a dark picture: brightness of the frame AS THE CAMERA DELIVERS IT, and what the camera says its controls are
+                telemetry.addData(CAM[cam] + " CAMERA", "frame %dx%d %dch, mean brightness %.0f / 255   |   %s   |   %s", st.frameCols, st.frameRows, st.frameChannels,
+                        st.meanLuma, live.readback[cam].isEmpty() ? "controls not read yet" : live.readback[cam], live.ranges[cam]);
+            }
             FastVision.Result r = runner.latest(cam);
             if (r == null) {
                 telemetry.addData(CAM[cam] + " status", VisionConfig.FEED == 0 ? "waiting for frames: " + live.status[cam] : "waiting for the simulated feed");
@@ -373,8 +381,9 @@ public class VisionTestTele extends LinearOpMode {
                 StringBuilder p = new StringBuilder("   profile us:");
                 for (int k = 0; k < 18; k++) if (r.prof[k] >= 20) p.append(String.format(Locale.US, " %s %.0f,", FastVision.PROF_NAMES[k], r.prof[k]));
                 telemetry.addLine(p.toString());
-                telemetry.addLine(String.format(Locale.US, "   frames dropped %d   bad size %d   errors %d (last %d)   camera: %s",
-                        st.dropped, st.badSize, st.errors, st.lastError, VisionConfig.FEED == 0 ? live.status[cam] : "sim"));
+                telemetry.addLine(String.format(Locale.US, "   frames dropped %d   bad size %d   errors %d (last %d)   latency %.0f ms   camera: %s   (%s; %s)",
+                        st.dropped, st.badSize, st.errors, st.lastError, st.latencyMs, VisionConfig.FEED == 0 ? live.status[cam] : "sim",
+                        VisionConfig.EXPOSURE_AUTO ? "auto exposure" : "manual exposure", VisionConfig.FEED == 0 ? live.ranges[cam] : ""));
             }
         }
         if (showTags() && hasPrior()) {
@@ -419,7 +428,9 @@ public class VisionTestTele extends LinearOpMode {
             }
             p.setColor(Color.WHITE);
             p.setStyle(Paint.Style.FILL);
-            c.drawText(String.format(Locale.US, "%s  %.1f fps", CAM[cam], runner.stats[cam].visionFps.get()), ox + 6, 16, p);
+            double pm = runner.stats[cam].computeMs;
+            c.drawText(String.format(Locale.US, "%s  processing %.1f ms = up to %.0f fps   (live %.1f fps)", CAM[cam], pm, pm > 0 ? 1000.0 / pm : 0,
+                    runner.stats[cam].visionFps.get()), ox + 6, 16, p);
             p.setStyle(Paint.Style.STROKE);
             if (r != null) drawOverlay(c, p, r, ox);
         }
