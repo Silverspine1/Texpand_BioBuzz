@@ -32,8 +32,22 @@ public abstract class OpModeEX extends OpMode {
 
 
 
+    // ── Profiler (declared before the scheduler: the scheduler's subsystems are timed through it) ──
+    public final LoopProfiler profiler = new LoopProfiler();
+
+    /** Every subsystem's execute() is timed into its own profiler phase (sched_*), see LoopLog / loop_log.csv. */
     private final Scheduler scheduler = new Scheduler(this,
-            new SubSystem[] {odometry,transfer,IntakeHardware,shooterController,driveBase,vision});
+            new SubSystem[] {
+                    timed(odometry, LoopProfiler.SCHED_ODOMETRY),
+                    timed(transfer, LoopProfiler.SCHED_TRANSFER),
+                    timed(IntakeHardware, LoopProfiler.SCHED_INTAKE),
+                    timed(shooterController, LoopProfiler.SCHED_SHOOTER),
+                    timed(driveBase, LoopProfiler.SCHED_DRIVE),
+                    timed(vision, LoopProfiler.SCHED_VISION)});
+
+    private SubSystem timed(SubSystem s, int phase) {
+        return new TimedSubSystem(s, profiler, phase);
+    }
 
     List<LynxModule> allHubs;
 
@@ -49,9 +63,6 @@ public abstract class OpModeEX extends OpMode {
 
     public Gamepad currentGamepad2 = new Gamepad();
     public Gamepad lastGamepad2 = new Gamepad();
-
-    // ── Profiler ───────────────────────────────────────────────
-    public final LoopProfiler profiler = new LoopProfiler();
 
     public abstract void initEX();
 
@@ -71,6 +82,12 @@ public abstract class OpModeEX extends OpMode {
 
         timer.reset();
         PathLog.start(getClass().getSimpleName());
+        String txInfo = "";
+        try {
+            txInfo = "telemetryIntervalMs=" + telemetry.getMsTransmissionInterval();
+        } catch (Throwable ignored) {
+        }
+        LoopLog.begin(getClass().getSimpleName(), profiler, txInfo);   // appends to /sdcard/FIRST/logs/loop_log.csv
         scheduler.init();
         initEX();
     }
@@ -129,6 +146,7 @@ public abstract class OpModeEX extends OpMode {
      */
     @Override
     public void stop() {
+        LoopLog.end();
         PathLog.stop();
     }
 }

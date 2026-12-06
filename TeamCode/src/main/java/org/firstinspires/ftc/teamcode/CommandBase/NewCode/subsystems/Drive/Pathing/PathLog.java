@@ -87,7 +87,13 @@ public final class PathLog {
     }
 
     /** Called by Follower with values in FOLLOWER_COLUMNS order. */
-    public static synchronized void row(double... v) {
+    public static void row(double... v) {
+        long t = org.firstinspires.ftc.teamcode.CommandBase.LoopProfiler.t();
+        rowInner(v);
+        org.firstinspires.ftc.teamcode.CommandBase.LoopProfiler.add(org.firstinspires.ftc.teamcode.CommandBase.LoopProfiler.PATHLOG_WRITE, t);
+    }
+
+    private static synchronized void rowInner(double... v) {
         if (!active()) return;
         long now = System.nanoTime();
         if (out == null && !open(now)) return;

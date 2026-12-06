@@ -251,11 +251,14 @@ public class ShooterController extends SubSystem {
         long start = System.nanoTime();
         ranTargeting = false;
         applyTuning();
+        long tEnc = LoopProfiler.t();
         encoder.UpdatePosition();
+        LoopProfiler.add(LoopProfiler.SH_ENCODER, tEnc);
 
         double dt = Math.min(0.1, loopTimer.seconds());
         loopTimer.reset();
 
+        long tFilt = LoopProfiler.t();
         inputFilter.update(
                 OdoMetry.getXVelocity() / 100,
                 OdoMetry.getYVelocity() / 100,
@@ -266,8 +269,11 @@ public class ShooterController extends SubSystem {
                 OdoMetry.getHeadingAccelerationDeg(),
                 dt
         );
+        LoopProfiler.add(LoopProfiler.SH_FILTER, tFilt);
 
+        long tFly = LoopProfiler.t();
         flywheelTicksPerSecond = shooterMotor.getVelocity();
+        LoopProfiler.add(LoopProfiler.SH_FLY_READ, tFly);
         double rawRpm = flywheelTicksPerSecond / Math.max(1, ShooterTuning.flywheelTicksPerRev) * 60;
         double filter = Math.max(0.01, Math.min(1, ShooterTuning.flywheelRpmFilter));
         RPM += filter * (rawRpm - RPM);
@@ -292,9 +298,11 @@ public class ShooterController extends SubSystem {
             // set by hand (ShotControlTuning.hoodDebug). No aiming, no model, no fire gate.
             targetRPM = Math.max(0, manualRpm);
             turretController.setTarget(0.0, 1.0, false);
+            long tFw = LoopProfiler.t();
             flywheelPower = flywheel.update(targetRPM, RPM, dt);
             shooterMotor.update(flywheelPower);
             if (secondMotorOn) shooterMotor2.update(flywheelPower);
+            LoopProfiler.add(LoopProfiler.SH_FLY_WRITE, tFw);
             lastTurretCmd = Double.NaN;
             reduced.reset();
             reducedActive = false;
@@ -311,9 +319,11 @@ public class ShooterController extends SubSystem {
             }
             reducedWasActive = reducedActive;
 
+            long tFw = LoopProfiler.t();
             flywheelPower = flywheel.update(targetRPM, RPM, dt);
             shooterMotor.update(flywheelPower);
             if (secondMotorOn) shooterMotor2.update(flywheelPower);
+            LoopProfiler.add(LoopProfiler.SH_FLY_WRITE, tFw);
 
         } else {
             stopFlywheel();
@@ -330,12 +340,16 @@ public class ShooterController extends SubSystem {
         if (ShotControlTuning.hoodDebug) pos = ShotControlTuning.hoodDebugPos;          // gamepad2 Y: HOOD DEBUG (trimButtons)
         if (!Double.isNaN(pos)) {                       // NaN pose -> NaN solve: keep the last position
             hoodServoPos = pos;
+            long tHood = LoopProfiler.t();
             hoodRaw.setPosition(pos);
+            LoopProfiler.add(LoopProfiler.SH_HOOD_WRITE, tHood);
         }
 
         lastTurretDebugMode = turretDebugMode;
 
+        long tTur = LoopProfiler.t();
         turretController.update();
+        LoopProfiler.add(LoopProfiler.SH_TURRET_UPDATE, tTur);
         if (turretStatusTimer.seconds() > 0.5) {           // for the displays (ShotDebug "turret gains" line)
             turretStatusTimer.reset();
             turretTuneSource = turretController.statusLine();
@@ -348,8 +362,10 @@ public class ShooterController extends SubSystem {
         targetRPM = 0;
         flywheelPower = Math.max(0, Math.min(1, manualFlywheelPower));
         flywheel.reset();
+        long tFw = LoopProfiler.t();
         shooterMotor.update(flywheelPower);
         if (secondMotorOn) shooterMotor2.update(flywheelPower);
+        LoopProfiler.add(LoopProfiler.SH_FLY_WRITE, tFw);
     }
 
 
@@ -399,11 +415,13 @@ public class ShooterController extends SubSystem {
         // battery wheel ceiling (R4): fraction x no-load x V/12; reads are slow, so every 0.5 s
         if (battery != null && batteryTimer.seconds() > 0.5) {
             batteryTimer.reset();
+            long tBat = LoopProfiler.t();
             try {
                 batteryVolts = battery.getVoltage();
             } catch (Throwable t) {
                 batteryVolts = 0.0;
             }
+            LoopProfiler.add(LoopProfiler.BATTERY_READ, tBat);
         }
         p.rpmMaxCeiling = ShotControlTuning.rpmMaxFromBattery && batteryVolts > 6.0
                 ? ShotControlTuning.rpmMaxNoLoadFraction * ShotControlTuning.wheelNoLoadRpmAt12V * batteryVolts / 12.0
@@ -415,12 +433,14 @@ public class ShooterController extends SubSystem {
     }
 
     private void solveReduced(double now) {
+        long tSolve = LoopProfiler.t();
         reduced.solve(now,
                 OdoMetry.X(), OdoMetry.Y(), OdoMetry.Heading(),
                 inputFilter.velocityX(), inputFilter.velocityY(),
                 inputFilter.headingRate(),
                 inputFilter.accelerationX(), inputFilter.accelerationY());
         plannerMs = reduced.solveNanos / 1e6;
+        LoopProfiler.add(LoopProfiler.SH_SOLVE, tSolve);
     }
 
     /** Targeting OFF: the hood still follows the range (solve only; wheel and turret untouched). */

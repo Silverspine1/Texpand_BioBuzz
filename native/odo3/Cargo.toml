@@ -1,0 +1,22 @@
+[package]
+name = "odo3"
+version = "0.1.0"
+edition = "2021"
+
+# Three-wheel (two parallel + one perpendicular pod) odometry maths and track-width tuning, called from
+# TeamCode org.firstinspires.ftc.teamcode.rustodo.RustOdoTuner through JNI. Computation only: the encoders
+# are read in Java through the FTC SDK and the tick counts are passed in.
+# Built from the JNI setup in the bench project FTC_NativeBench (native/autobench); see README.md here.
+[lib]
+name = "odo3"
+path = "src/lib.rs"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+# unwind + catch_unwind at every JNI entry: a Rust panic returns an error value instead of killing the RC app
+panic = "unwind"

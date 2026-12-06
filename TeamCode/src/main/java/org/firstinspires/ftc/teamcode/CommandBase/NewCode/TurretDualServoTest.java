@@ -7,6 +7,9 @@ import com.qualcomm.robotcore.hardware.PwmControl;
 import com.qualcomm.robotcore.hardware.ServoImplEx;
 
 import org.firstinspires.ftc.robotcore.internal.system.AppUtil;
+import org.firstinspires.ftc.teamcode.CommandBase.AppendLog;
+import org.firstinspires.ftc.teamcode.CommandBase.LoopLog;
+import org.firstinspires.ftc.teamcode.CommandBase.LoopTrack;
 import org.firstinspires.ftc.teamcode.CommandBase.NewCode.subsystems.shooter.AxonEncoder;
 import org.firstinspires.ftc.teamcode.CommandBase.NewCode.subsystems.shooter.DualServoController;
 import org.firstinspires.ftc.teamcode.CommandBase.NewCode.subsystems.shooter.DualServoWrap;
@@ -165,6 +168,7 @@ public class TurretDualServoTest extends OpMode {
         driveMount();
         ctl.start(loopNow, encoder.getRawDegrees());
         zeroHere();
+        track = LoopTrack.start("TurretDualServoTest");
         openLog();
         dumpConfig();
         telemetry.addLine("Servos are at the mounting position. Turret to its middle, fit the horns, then START and press A.");
@@ -208,8 +212,20 @@ public class TurretDualServoTest extends OpMode {
         setServos(true, mountPos(0), true, mountPos(1));
     }
 
+    /** Loop-time tracking (loop_log.csv): the real loop() body is loopBody(). */
+    private LoopTrack track;
+
     @Override
     public void loop() {
+        if (track != null) track.loop();
+        try {
+            loopBody();
+        } finally {
+            if (track != null) track.done();
+        }
+    }
+
+    private void loopBody() {
         for (LynxModule hub : hubs) hub.clearBulkCache();
         double now = getRuntime();
         loopNow = now;
@@ -269,6 +285,7 @@ public class TurretDualServoTest extends OpMode {
         disableAll();
         logEvent("STOP");
         closeLog();
+        if (track != null) track.close();
     }
 
     // ---- frames ------------------------------------------------------------------------------------------
@@ -927,8 +944,14 @@ public class TurretDualServoTest extends OpMode {
         try {
             File file = AppUtil.getInstance().getSettingsFile(LOG_FILE);
             logPath = file.getAbsolutePath();
-            logOut = new BufferedWriter(new FileWriter(file));
-            logRaw("t,dt,mode,calPhase,idleState,targetTurret,targetRaw,actualTurret,ctlActualRaw,cmdRaw,encReading,volts,encDead,secSinceLoss,"
+            // APPEND: every run adds to the end of the file (a track record to tune from); a run is marked by '# RUN' and its
+            // column list, the header line is only written when the file is new. Over 40 MB the file is renamed to .old.
+            AppendLog.Opened opened = AppendLog.open(file, 40);
+            logOut = opened.writer;
+            if (logOut == null) throw new IOException("cannot open " + logPath);
+            logRaw("# RUN " + AppendLog.stamp() + " TurretDualServoTest run " + (track != null ? LoopLog.runNumber() : 0));
+            if (!opened.isNew) logRaw("# COLUMNS (same as the header at the top of the file unless noted)");
+            if (opened.isNew) logRaw("t,dt,mode,calPhase,idleState,targetTurret,targetRaw,actualTurret,ctlActualRaw,cmdRaw,encReading,volts,encDead,secSinceLoss,"
                     + "planPos1,planPos2,sentOn1,asked1,sent1,sentOn2,asked2,sent2,pwm1,pwm2,u1,u2,rateScale,resyncs,refused,resyncErr,handoffs,switched,fallback,spare,"
                     + "tauPos,tauNeg,loneSpeedPos,loneSpeedNeg,bias,biasK,leashDyn,loneComp");
         } catch (Exception e) {

@@ -1,0 +1,32 @@
+{
+ "width": 1280,
+ "height": 960,
+ "hfov_deg": 138.0,
+ "vfov_deg": 101.0,
+ "lens_k": 0.463,
+ "f_px": 560.0,
+ "mounts": [
+  {
+   "name": "BACK",
+   "pos_mm": [
+    214.0,
+    -100.0,
+    165.0
+   ],
+   "yaw_deg": 30,
+   "pitch_down_deg": 10,
+   "roll_deg": 45
+  },
+  {
+   "name": "FRONT",
+   "pos_mm": [
+    -214.0,
+    100.0,
+    165.0
+   ],
+   "yaw_deg": 210.0,
+   "pitch_down_deg": 15,
+   "roll_deg": 45
+  }
+ ]
+}

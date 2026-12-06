@@ -5,7 +5,9 @@ import com.qualcomm.robotcore.hardware.PwmControl;
 import com.qualcomm.robotcore.hardware.ServoImplEx;
 
 import org.firstinspires.ftc.robotcore.internal.system.AppUtil;
+import org.firstinspires.ftc.teamcode.CommandBase.LoopProfiler;
 import org.firstinspires.ftc.teamcode.CommandBase.NewCode.TurretDualServoTuning;
+import org.firstinspires.ftc.teamcode.CommandBase.TurretLog;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -51,6 +53,12 @@ public class DualServoTurret {
     private double requested = 0, tolerance = 1.0;
     private boolean active = false;
     private double resolvedTarget = 0;
+
+    // turret log bookkeeping: how often and how far the aim is changed
+    private long lastUpdateNs, lastSetTargetNs;
+    private int targetCalls;
+    private double lastTargetStep;
+    private boolean lastDead;
 
     private long t0Nanos;
     private double lastT;
@@ -293,6 +301,9 @@ public class DualServoTurret {
     /** Aim the turret at angle (turret deg, any equivalent angle: the nearest one inside the travel limit is used). */
     public void setTarget(double angle, double tol, boolean useExtraRange) {
         if (Double.isNaN(angle) || Double.isInfinite(angle)) return;
+        lastSetTargetNs = System.nanoTime();
+        targetCalls++;
+        lastTargetStep = wrap180(angle - requested);
         requested = angle;
         tolerance = Math.abs(tol);
         active = true;
@@ -346,17 +357,25 @@ public class DualServoTurret {
     /** Call once per loop, after the target for this loop has been set. */
     public void update() {
         if (!started) return;
-        double t = (System.nanoTime() - t0Nanos) / 1e9;
+        long u0 = System.nanoTime();
+        double gapMs = lastUpdateNs == 0 ? Double.NaN : (u0 - lastUpdateNs) / 1e6;   // the real update period of the turret
+        lastUpdateNs = u0;
+        double t = (u0 - t0Nanos) / 1e9;
         double dt = Math.max(0.001, Math.min(0.1, t - lastT));
         lastT = t;
         now = t;
         applyTuning();
 
+        long tEnc = LoopProfiler.t();
         double reading = encoder.getRawDegrees();
         double volts = encoder.getVoltage();
+        LoopProfiler.add(LoopProfiler.TUR_ENCODER, tEnc);
         outValid = false;
+        long tStep = LoopProfiler.t();
+        boolean switchedNow = false;
         if (!calibrated || startupFault) {
             ctl.observe(now, dt, reading, volts);
+            LoopProfiler.add(LoopProfiler.TUR_STEP, tStep);
             if (startupFault) driveCarrierOnly(); else driveMount();
         } else {
             if (active) {
@@ -366,12 +385,32 @@ public class DualServoTurret {
                 out = ctl.step(now, dt, reading, volts, ctl.commanded());
                 resolvedTarget = turretAngle;
             }
+            LoopProfiler.add(LoopProfiler.TUR_STEP, tStep);
             outValid = true;
-            if (out.switched) handoffs++;
+            if (out.switched) {
+                handoffs++;
+                switchedNow = true;
+            }
             setServos(out.on[0], out.position[0], out.on[1], out.position[1]);
             carrotTurret = toTurret(out.carrot);
         }
         publish();
+        // ---- continuous turret log (append-only, /sdcard/FIRST/logs/turret_log.csv) ----
+        double costMs = (System.nanoTime() - u0) / 1e6;
+        long tLog = LoopProfiler.t();
+        boolean dead = ctl.encoderDead();
+        if (TurretLog.due()) {
+            if (switchedNow) TurretLog.event("servo handoff #" + handoffs);
+            if (dead != lastDead) TurretLog.event(dead ? "encoder LOST" : "encoder back");
+            LoopProfiler lp = LoopProfiler.active();
+            double targetAgeMs = lastSetTargetNs == 0 ? Double.NaN : (u0 - lastSetTargetNs) / 1e6;
+            TurretLog.row(gapMs, costMs, lp == null ? Double.NaN : lp.lastInsideMs(), active, requested, resolvedTarget, turretAngle,
+                    turretVelocity, resolvedTarget - turretAngle, carrotTurret, sentPos[0], sentPos[1], reading, volts, dead, ctl.bias(), handoffs,
+                    targetAgeMs, lastTargetStep, targetCalls, (startupFault ? 1 : 0) | (calibrated ? 0 : 2));
+            targetCalls = 0;
+        }
+        lastDead = dead;
+        LoopProfiler.add(LoopProfiler.TUR_LOG, tLog);
     }
 
     private void publish() {
@@ -381,6 +420,12 @@ public class DualServoTurret {
     }
 
     private void setServos(boolean on0, double pos0, boolean on1, double pos1) {
+        long tw = LoopProfiler.t();
+        setServosInner(on0, pos0, on1, pos1);
+        LoopProfiler.add(LoopProfiler.TUR_SERVO_WRITE, tw);
+    }
+
+    private void setServosInner(boolean on0, double pos0, boolean on1, double pos1) {
         ctl.noteOutputs(now, on0, on1);
         sentPos[0] = on0 ? Math.max(0, Math.min(1, pos0)) : Double.NaN;
         sentPos[1] = on1 ? Math.max(0, Math.min(1, pos1)) : Double.NaN;

@@ -1,0 +1,28 @@
+[package]
+name = "fastvision"
+version = "0.1.0"
+edition = "2021"
+
+# Vision core for the HGM robot (two SVPRO IMX335 cameras): ball vision, robot detection, AprilTag pose.
+# libfastvision.so (JNI, in-app) + host test tool `fvtest` (simulated feed, evaluation, HTML viewer).
+[lib]
+name = "fastvision"
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "fvtest"
+path = "src/bin/fvtest.rs"
+
+[dependencies]
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+jpeg-encoder = "0.6"
+jpeg-decoder = "0.3"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+# JNI entry points catch_unwind: a panic must not abort the RC app.
+panic = "unwind"
+debug = false
