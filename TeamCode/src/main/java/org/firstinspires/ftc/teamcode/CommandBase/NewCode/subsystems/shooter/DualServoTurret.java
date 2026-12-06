@@ -77,8 +77,13 @@ public class DualServoTurret {
         now = 0;
         lastT = 0;
         applyTuning();
+        // Staged start: the encoder's servo goes to the mounting position ALONE, the shaft is read, and the other servo is only
+        // brought in once the shaft is where that servo's own mounting position would put it. Both servos at once, when the
+        // shaft is not where they both expect it, make them pull against each other (they turn opposite ways and skip).
+        startupCheck(hw);
+        applyTuning();
         // Any position command powers the servo port (and so the encoder). The mounting position puts the turret at its middle.
-        driveMount();
+        if (startupFault) driveCarrierOnly(); else driveMount();
         ctl.start(now, encoder.getRawDegrees());
         r0 = ctl.actual();
         publish();
@@ -86,7 +91,7 @@ public class DualServoTurret {
     }
 
     public boolean isCalibrated() {
-        return calibrated;
+        return calibrated && !startupFault;
     }
 
     public String status() {
@@ -97,6 +102,96 @@ public class DualServoTurret {
         double p = TurretDualServoTuning.midPosition;
         if (servo == 1) p += TurretDualServoTuning.servo2OffsetDeg / TurretDualServoTuning.assumedRangeDeg;
         return Math.max(0, Math.min(1, p));
+    }
+
+    // ---- staged start -------------------------------------------------------------------------------------
+
+    /** Extra zero correction found at start for each servo (shaft deg): a tooth that slipped since the calibration. */
+    private final double[] zeroCorr = {0, 0};
+    private boolean startupFault = false;
+    private String startupNote = "";
+    /** Startup deviations beyond this are corrected for; beyond maxCorrection the other servo is not used at all. */
+    private static final double STARTUP_TOLERANCE_DEG = 2.5, STARTUP_MAX_CORRECTION_DEG = 60, STARTUP_CARRIER_MAX_DEG = 40;
+
+    private double expectedRaw(int servo) {
+        return DualServoWrap.wrap360(wrap.rawZero[servo] + wrap.dir[servo] * mountPos(servo) * wrap.range[servo]);
+    }
+
+    private int carrierIndex() {
+        int c = TurretDualServoTuning.encoderServo >= 0 ? TurretDualServoTuning.encoderServo : detectedCarrier;
+        return c == 1 ? 0 : c == 2 ? 1 : -1;
+    }
+
+    private void driveCarrierOnly() {
+        int c = Math.max(0, carrierIndex());
+        setServos(c == 0, mountPos(0), c == 1, mountPos(1));
+    }
+
+    /** Wait (up to maxSeconds) for the encoder reading to stop moving; returns the reading, NaN if it never settles. */
+    private double settleReading(java.util.List<com.qualcomm.hardware.lynx.LynxModule> hubs, double maxSeconds) {
+        long t0 = System.nanoTime();
+        double last = Double.NaN, still = -1;
+        while ((System.nanoTime() - t0) / 1e9 < maxSeconds) {
+            try {
+                Thread.sleep(15);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+            for (com.qualcomm.hardware.lynx.LynxModule h : hubs) h.clearBulkCache();
+            double el = (System.nanoTime() - t0) / 1e9;
+            double r = encoder.getRawDegrees(), v = encoder.getVoltage();
+            if (v >= 0.05 && !Double.isNaN(last) && Math.abs(wrap180(r - last)) < 0.8) {
+                if (still < 0) still = el;
+                if (el - still >= 0.25 && el >= 0.4) return r;
+            } else {
+                still = -1;
+            }
+            last = r;
+        }
+        return Double.isNaN(last) ? Double.NaN : last;
+    }
+
+    private void startupCheck(HardwareMap hw) {
+        int ci = carrierIndex();
+        if (!calibrated || ci < 0) {
+            startupNote = calibrated ? "startup check skipped (encoder's servo unknown)" : "";
+            return;
+        }
+        int oi = 1 - ci;
+        java.util.List<com.qualcomm.hardware.lynx.LynxModule> hubs = hw.getAll(com.qualcomm.hardware.lynx.LynxModule.class);
+        if (hubs == null) return;
+        driveCarrierOnly();
+        double rc = settleReading(hubs, 2.0);
+        if (Double.isNaN(rc)) {
+            startupFault = true;
+            startupNote = "startup: the encoder never settled with servo " + (ci + 1) + " alone";
+            status += " | " + startupNote;
+            return;
+        }
+        double dCarrier = wrap180(rc - expectedRaw(ci));
+        double dOther = wrap180(rc - expectedRaw(oi));
+        StringBuilder note = new StringBuilder(String.format(Locale.US,
+                "startup: servo %d alone put the encoder at %.1f deg (calibration expects %.1f for it, %.1f for servo %d)",
+                ci + 1, rc, expectedRaw(ci), expectedRaw(oi), oi + 1));
+        if (Math.abs(dCarrier) > STARTUP_CARRIER_MAX_DEG) {
+            startupFault = true;
+            note.append(String.format(Locale.US, "; %.0f deg from where the calibration puts it: the turret is blocked or the calibration is stale", dCarrier));
+        } else if (Math.abs(dOther) <= STARTUP_TOLERANCE_DEG) {
+            note.append("; both servos agree");
+        } else if (Math.abs(dOther) <= STARTUP_MAX_CORRECTION_DEG) {
+            zeroCorr[oi] = dOther;
+            note.append(String.format(Locale.US, "; servo %d disagrees by %+.1f deg (a gear tooth slipped since the calibration): its zero is corrected for this run", oi + 1, dOther));
+        } else {
+            startupFault = true;
+            note.append(String.format(Locale.US, "; servo %d disagrees by %+.1f deg: too much to correct. Turret held by servo %d alone. Check the gears, then re-run 'Turret Dual Servo Test' (A)", oi + 1, dOther, ci + 1));
+        }
+        startupNote = note.toString();
+        status += " | " + startupNote;
+        try (java.io.Writer w = new java.io.FileWriter(AppUtil.getInstance().getSettingsFile("turret_startup_log.txt"))) {
+            w.write(startupNote + "\n");
+        } catch (Exception ignored) {
+        }
     }
 
     private void driveMount() {
@@ -169,8 +264,8 @@ public class DualServoTurret {
         ctl.plausibleDeg = TurretDualServoTuning.encoderPlausibleDeg;
         ctl.encoderServo = TurretDualServoTuning.encoderServo >= 0 ? TurretDualServoTuning.encoderServo : detectedCarrier;
         if (calibrated) {
-            wrap.rawZero[0] = DualServoWrap.wrap360(baseZero[0] + TurretDualServoTuning.zeroTrim1Deg);
-            wrap.rawZero[1] = DualServoWrap.wrap360(baseZero[1] + TurretDualServoTuning.zeroTrim2Deg);
+            wrap.rawZero[0] = DualServoWrap.wrap360(baseZero[0] + TurretDualServoTuning.zeroTrim1Deg + zeroCorr[0]);
+            wrap.rawZero[1] = DualServoWrap.wrap360(baseZero[1] + TurretDualServoTuning.zeroTrim2Deg + zeroCorr[1]);
             double slack = wrap.deadZoneSeparation() - wrap.requiredSeparation();
             wrap.reenter = Math.max(0, Math.min(TurretDualServoTuning.reenterMarginDeg, slack / 2.0 - 1.0));
         }
@@ -260,9 +355,9 @@ public class DualServoTurret {
         double reading = encoder.getRawDegrees();
         double volts = encoder.getVoltage();
         outValid = false;
-        if (!calibrated) {
+        if (!calibrated || startupFault) {
             ctl.observe(now, dt, reading, volts);
-            driveMount();
+            if (startupFault) driveCarrierOnly(); else driveMount();
         } else {
             if (active) {
                 resolvedTarget = resolve(requested);
@@ -310,11 +405,11 @@ public class DualServoTurret {
 
     /** True while the position comes from the encoder (not assumed through a servo hand-over). */
     public boolean positionTrusted() {
-        return calibrated && !ctl.encoderDead();
+        return calibrated && !startupFault && !ctl.encoderDead();
     }
 
     public boolean atTarget() {
-        return active && calibrated && Math.abs(resolvedTarget - turretAngle) <= tolerance;
+        return active && calibrated && !startupFault && Math.abs(resolvedTarget - turretAngle) <= tolerance;
     }
 
     public double getTargetPosition() {
@@ -366,7 +461,7 @@ public class DualServoTurret {
 
     /** One line for the displays. */
     public String statusLine() {
-        if (!calibrated) return status;
+        if (!calibrated || startupFault) return status;
         return String.format(Locale.US, "%s | servo1 %s servo2 %s | encoder %s | bias %+.1f deg", active ? "tracking" : "holding",
                 Double.isNaN(sentPos[0]) ? "off" : String.format(Locale.US, "%.3f", sentPos[0]),
                 Double.isNaN(sentPos[1]) ? "off" : String.format(Locale.US, "%.3f", sentPos[1]),
