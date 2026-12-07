@@ -117,7 +117,53 @@ public final class FastVisionRunner {
     public void configure(int flags, boolean redTipped, boolean blueTipped) {
         FastVision.configure(handle, flags, redTipped ? 1 : 0, blueTipped ? 1 : 0);
         visionJob = (flags & (FastVision.BALLS | FastVision.ROBOTS)) != 0;
-        tagsJob = (flags & FastVision.TAGS) != 0 && (flags & FastVision.NO_PRIOR) == 0;
+        tagsJob = (flags & FastVision.TAGS) != 0;   // without a pose prior the tags are searched in the whole picture
+    }
+
+    public void setField(double x0, double x1, double y0, double y1) {
+        FastVision.setField(handle, x0, x1, y0, y1);
+    }
+
+    // ------------------------------------------------------------------ debug views and saved frames
+    private static final int DBG_CAP = 3000;
+    private final Mat dbgMat = new Mat(1, 1 + 3 * DBG_CAP, CvType.CV_64FC1);
+    private final double[] dbgBuf = new double[1 + 3 * DBG_CAP];
+
+    /**
+     * The robot detector's decision per lattice cell of the last frame of `cam`: [cellSizePx, u, v, class, u, v, class, ...] in source
+     * pixels; class 1 floor, 2 NOT floor (purple), 3 known (HIVE), 4 ball. Empty array when there is nothing.
+     */
+    public synchronized double[] debugCells(int cam, boolean includeFloor) {
+        int n = FastVision.debugCells(handle, cam, includeFloor ? 1 : 0, dbgMat.dataAddr(), DBG_CAP);
+        if (n <= 0) return new double[0];
+        dbgMat.get(0, 0, dbgBuf);
+        double[] out = new double[1 + 3 * n];
+        System.arraycopy(dbgBuf, 0, out, 0, out.length);
+        return out;
+    }
+
+    /** A full-resolution frame kept for saving, with the result computed from it. */
+    public static final class Saved {
+        public Mat frame;
+        public FastVision.Result result;
+    }
+
+    private final boolean[] saveReq = new boolean[2];
+    private final Saved[] saved = new Saved[2];
+
+    /** The next frame of `cam` is kept at full resolution (with its result); fetch it with {@link #takeSaved}. */
+    public void requestSave(int cam) {
+        synchronized (lock) {
+            saveReq[cam] = true;
+        }
+    }
+
+    public Saved takeSaved(int cam) {
+        synchronized (lock) {
+            Saved s = saved[cam];
+            saved[cam] = null;
+            return s;
+        }
     }
 
     public void setParam(int id, double v) {
@@ -359,6 +405,19 @@ public final class FastVisionRunner {
                 Imgproc.resize(x.mat, display[c], new Size(640, 480), 0, 0, Imgproc.INTER_AREA);
                 if (display[c].channels() == 3) Imgproc.cvtColor(display[c], display[c], Imgproc.COLOR_RGB2RGBA);
                 org.opencv.core.Core.insertChannel(opaque, display[c], 3);
+            }
+        }
+        boolean wantSave;
+        synchronized (lock) {
+            wantSave = saveReq[c];
+            saveReq[c] = false;
+        }
+        if (wantSave) {
+            Saved s = new Saved();
+            s.frame = x.mat.clone();
+            s.result = rv;
+            synchronized (lock) {
+                saved[c] = s;
             }
         }
         synchronized (lock) {

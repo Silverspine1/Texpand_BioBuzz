@@ -13,6 +13,8 @@ import dev.weaponboy.nexus_command_base.Hardware.MotorEx;
 import dev.weaponboy.nexus_command_base.Hardware.ServoDegrees;
 import dev.weaponboy.nexus_command_base.Subsystem.SubSystem;
 
+  import org.firstinspires.ftc.teamcode.CommandBase.LoopProfiler;
+
   public class intakeHardware_doubleBot extends SubSystem {
 
       MotorEx IMotorF = new MotorEx();
@@ -72,11 +74,14 @@ import dev.weaponboy.nexus_command_base.Subsystem.SubSystem;
       double ITMFcurrentPower = 0;
       double ITMBcurrentPower = 0;
       public double shooterRPM;
+      private int sensePhase = -1;
       ElapsedTime minblock = new ElapsedTime();
 
       @Override
       public void init() {
 
+          LoopProfiler lp = LoopProfiler.active();
+          sensePhase = lp == null ? -1 : lp.register("intake_sensorRead");   // splits the 7 sensor reads out of sched_intake
           IMotorF.initMotor("IMotorF", getOpMode().hardwareMap);
           IMotorB.initMotor("IMotorB", getOpMode().hardwareMap);
           SBServo.initServo("SBServo", getOpMode().hardwareMap);
@@ -120,8 +125,10 @@ import dev.weaponboy.nexus_command_base.Subsystem.SubSystem;
           } else if (Vertical < 0 ) {
               IntakingDrection= -1;
           }
+          long tSense = LoopProfiler.t();
           double count = (frontSensor1.getState() ? 0 : 1) +(frontSensor2.getState() ? 0 : 1) + (frontSensor3.getState() ? 0 : 1) + (frontSensor4.getState() ? 0 : 1) + (middleSensor1.getState() ? 0 : 1) + (middleSensor2.getState() ? 0 : 1) + (centerSensor1.getState() ? 0 : 1);
 
+          if (sensePhase >= 0) LoopProfiler.add(sensePhase, tSense);
           if (count <= 4 && State == intakeState.intaking && !(followedState == FollowedIntakeState.intaking)){
               followedState = FollowedIntakeState.intaking;
               minblock.reset();

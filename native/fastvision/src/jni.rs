@@ -57,6 +57,7 @@ pub unsafe extern "C" fn Java_org_firstinspires_ftc_teamcode_fastvision_FastVisi
             c.do_robots = flags & 2 != 0;
             c.do_tags = flags & 4 != 0;
             c.no_prior = flags & 16 != 0;
+            c.no_odom = flags & 32 != 0;
             c.tag_no_backoff = flags & 8 != 0;
         });
         h.sys.set_tipped([hive_red_tipped != 0, hive_blue_tipped != 0]);
@@ -85,9 +86,46 @@ pub unsafe extern "C" fn Java_org_firstinspires_ftc_teamcode_fastvision_FastVisi
             c.floor_tol_y = v.clamp(8, 80);
             c.floor_tol_c = (v as f64 * 0.7).round() as i32;
         }
+        5 => c.tag_mode = v.clamp(0, 2) as u8,
         _ => {}
     });
     0
+}
+
+/// The field that exists, inches: x0 x1 y0 y1 (full field: -70.5 70.5 -70.5 70.5; a partial field has a wall along one side).
+#[no_mangle]
+pub unsafe extern "C" fn Java_org_firstinspires_ftc_teamcode_fastvision_FastVision_setField(_e: Env, _c: Cls, handle: i64, x0: f64, x1: f64, y0: f64, y1: f64) -> i32 {
+    if handle == 0 || !(x1 > x0 + 20.0 && y1 > y0 + 20.0) {
+        return -1;
+    }
+    let h = &*(handle as *const Handle);
+    h.sys.configure(|c| c.field = [x0, x1, y0, y1]);
+    0
+}
+
+/// What the robot detector decided for every lattice cell of the last frame of `cam`: out[0] = cell size in source pixels, then
+/// (u, v, class) per cell: 1 floor, 2 NOT floor (the purple robot mask), 3 known element, 4 ball. Returns the cell count.
+#[no_mangle]
+pub unsafe extern "C" fn Java_org_firstinspires_ftc_teamcode_fastvision_FastVision_debugCells(
+    _e: Env, _c: Cls, handle: i64, cam: i32, include_floor: i32, out: i64, cap_cells: i32,
+) -> i32 {
+    if handle == 0 || out == 0 || !(0..2).contains(&cam) || cap_cells <= 0 {
+        return -1;
+    }
+    let h = &*(handle as *const Handle);
+    let r = catch_unwind(AssertUnwindSafe(|| {
+        let mut cells: Vec<[f32; 3]> = Vec::new();
+        let size = h.sys.debug_cells(cam as usize, include_floor != 0, cap_cells as usize, &mut cells);
+        let o = std::slice::from_raw_parts_mut(out as *mut f64, 1 + 3 * cap_cells as usize);
+        o[0] = size as f64;
+        for (i, c) in cells.iter().enumerate() {
+            o[1 + 3 * i] = c[0] as f64;
+            o[2 + 3 * i] = c[1] as f64;
+            o[3 + 3 * i] = c[2] as f64;
+        }
+        cells.len() as i32
+    }));
+    r.unwrap_or(-99)
 }
 
 #[no_mangle]
@@ -152,7 +190,7 @@ pub unsafe extern "C" fn Java_org_firstinspires_ftc_teamcode_fastvision_FastVisi
     finish(hd, catch_unwind(AssertUnwindSafe(|| {
         let cam = cam as usize;
         let res = if bpp == 3 { hd.sys.vision::<3>(cam, px, stride) } else { hd.sys.vision::<4>(cam, px, stride) };
-        encode(&res, &hd.sys.est(), outs);
+        encode(&res, &hd.sys.est(), &hd.sys.cam(cam), outs);
     })))
 }
 
@@ -168,7 +206,7 @@ pub unsafe extern "C" fn Java_org_firstinspires_ftc_teamcode_fastvision_FastVisi
     finish(hd, catch_unwind(AssertUnwindSafe(|| {
         let cam = cam as usize;
         let res = if bpp == 3 { hd.sys.tags::<3>(cam, px, stride, true) } else { hd.sys.tags::<4>(cam, px, stride, true) };
-        encode(&res, &hd.sys.est(), outs);
+        encode(&res, &hd.sys.est(), &hd.sys.cam(cam), outs);
     })))
 }
 
@@ -185,6 +223,6 @@ pub unsafe extern "C" fn Java_org_firstinspires_ftc_teamcode_fastvision_FastVisi
     finish(hd, catch_unwind(AssertUnwindSafe(|| {
         let cam = cam as usize;
         let res = if bpp == 3 { hd.sys.process_full::<3>(cam, px, stride, odom, t_s) } else { hd.sys.process_full::<4>(cam, px, stride, odom, t_s) };
-        encode(&res, &hd.sys.est(), outs);
+        encode(&res, &hd.sys.est(), &hd.sys.cam(cam), outs);
     })))
 }

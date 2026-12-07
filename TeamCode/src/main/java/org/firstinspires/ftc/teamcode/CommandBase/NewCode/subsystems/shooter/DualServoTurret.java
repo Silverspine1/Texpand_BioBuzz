@@ -425,22 +425,38 @@ public class DualServoTurret {
         LoopProfiler.add(LoopProfiler.TUR_SERVO_WRITE, tw);
     }
 
+    // isPwmEnabled() is a blocking round trip to the hub (~1.3 ms each, 4 per loop before this cache), and a setPosition to
+    // the pulse the servo already has costs the same again. Keep our own copy of both and only talk to the hub on a change.
+    private final int[] pwmState = {-1, -1};      // -1 unknown, 0 off, 1 on
+    private final int[] lastPulse = {-1, -1};     // last position sent, in 1/2000 steps (the hub's 1 us resolution)
+
     private void setServosInner(boolean on0, double pos0, boolean on1, double pos1) {
         ctl.noteOutputs(now, on0, on1);
         sentPos[0] = on0 ? Math.max(0, Math.min(1, pos0)) : Double.NaN;
         sentPos[1] = on1 ? Math.max(0, Math.min(1, pos1)) : Double.NaN;
         // servos going off are switched off before any come on, so a handoff never has a moment of both fighting
-        if (!on0 && servos[0].isPwmEnabled()) servos[0].setPwmDisable();
-        if (!on1 && servos[1].isPwmEnabled()) servos[1].setPwmDisable();
-        if (on0) {
-            servos[0].setPosition(sentPos[0]);
-            if (!servos[0].isPwmEnabled()) servos[0].setPwmEnable();
-        }
-        if (on1) {
-            servos[1].setPosition(sentPos[1]);
-            if (!servos[1].isPwmEnabled()) servos[1].setPwmEnable();
-        }
+        if (!on0) pwmOff(0);
+        if (!on1) pwmOff(1);
+        if (on0) pwmOn(0, sentPos[0]);
+        if (on1) pwmOn(1, sentPos[1]);
     }
+
+    private void pwmOff(int i) {
+        if (pwmState[i] < 0) pwmState[i] = servos[i].isPwmEnabled() ? 1 : 0;
+        if (pwmState[i] == 1) servos[i].setPwmDisable();
+        pwmState[i] = 0;
+        lastPulse[i] = -1;
+    }
+
+    private void pwmOn(int i, double pos) {
+        int q = (int) Math.round(pos * 2000.0);
+        if (pwmState[i] != 1 || q != lastPulse[i]) servos[i].setPosition(pos);
+        lastPulse[i] = q;
+        if (pwmState[i] < 0) pwmState[i] = servos[i].isPwmEnabled() ? 1 : 0;
+        if (pwmState[i] == 0) servos[i].setPwmEnable();
+        pwmState[i] = 1;
+    }
+
 
     // ---- state for displays and gates --------------------------------------------------------------------
 

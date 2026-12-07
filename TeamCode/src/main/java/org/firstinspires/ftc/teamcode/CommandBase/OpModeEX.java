@@ -146,6 +146,7 @@ public abstract class OpModeEX extends OpMode {
      */
     @Override
     public void stop() {
+        odometry.stopReader();
         LoopLog.end();
         PathLog.stop();
     }

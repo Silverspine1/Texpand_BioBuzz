@@ -36,6 +36,7 @@ public class ShooterController extends SubSystem {
     DualServoTurret turretController;
 
     Servo hoodRaw;
+    private int lastHoodQ = -1;
 
     /** HOOD COMMAND [deg of hood travel, ShotControlTuning.hoodMinDeg .. hoodMaxDeg = -0.5 .. 24.2]. Set from the reduced solve in
      *  runReducedShot() and trackHood(); execute() turns it into a servo position and writes the servo EVERY loop. */
@@ -341,7 +342,11 @@ public class ShooterController extends SubSystem {
         if (!Double.isNaN(pos)) {                       // NaN pose -> NaN solve: keep the last position
             hoodServoPos = pos;
             long tHood = LoopProfiler.t();
-            hoodRaw.setPosition(pos);
+            int q = (int) Math.round(pos * 2000.0);          // the hub's 1 us resolution: an identical pulse is a wasted ~1.3 ms round trip
+            if (q != lastHoodQ) {
+                hoodRaw.setPosition(pos);
+                lastHoodQ = q;
+            }
             LoopProfiler.add(LoopProfiler.SH_HOOD_WRITE, tHood);
         }
 
@@ -384,6 +389,7 @@ public class ShooterController extends SubSystem {
         p.rpmScale = ShotControlTuning.rpmScale;
         p.angleOffsetDeg = ShotControlTuning.angleOffsetDeg;
         p.globalGoal = true;
+        p.goalInsetCm = ShotControlTuning.goalInsetCm;
         p.goalTrimXcm = ShotControlTuning.goalTrimXcm;
         p.goalTrimYcm = ShotControlTuning.goalTrimYcm;
         p.turretScale = ShotControlTuning.turretScale > 0.5 ? ShotControlTuning.turretScale : 1.0;
@@ -467,6 +473,12 @@ public class ShooterController extends SubSystem {
             double step = Double.isNaN(lastTurretCmd) ? 1e9 : Math.abs(((turCmd - lastTurretCmd + 540.0) % 360.0) - 180.0);
             if (still && step <= ShotControlTuning.turretHoldBandDeg) turCmd = lastTurretCmd;   // hold: ignore sub-band noise
             lastTurretCmd = turCmd;
+            // lead the command by the turret's measured lag (see ShotControlTuning.turretDelayS); the hold test above used the unled value
+            if (ShotControlTuning.turretDelayS > 0.0 && !still) {
+                double leadS = ShotControlTuning.turretDelayS + 0.5e-3 * ShotControlTuning.solvePeriodMs;
+                double m = ShotControlTuning.turretLeadMaxDeg;
+                turCmd += Math.max(-m, Math.min(m, reduced.turCmdRate * leadS));
+            }
             turretController.setTarget(turCmd, 1.0, false);
             hoodTargetDeg = Double.isNaN(forceHoodDeg) ? reduced.hoodDeg : forceHoodDeg;
         }

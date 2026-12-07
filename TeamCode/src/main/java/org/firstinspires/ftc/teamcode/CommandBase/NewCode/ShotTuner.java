@@ -43,8 +43,9 @@ import java.util.Locale;
  *   D-pad up                 targeting on / off          right stick button   set the start pose (ShooterTuning)
  * gamepad2 (operator): label the shot you just took
  *   A HIT   B SHORT   X LONG   LEFT BUMPER LEFT   RIGHT BUMPER RIGHT   (the row is written when you label it)
- *   D-pad up / down   rpmScale +/-     D-pad right / left   angleOffsetDeg +/-     LEFT TRIGGER + D-pad left / right   turret trim
- *   BACK   clear turret trim     Y   HOOD DEBUG on/off: D-pad up/down +-0.001, right = top, left = bottom
+ * gamepad1 DISTANCE TUNING (up to 5 points, saved to tune_points_*.csv; the D-pad is for this, no goal trim any more):
+ *   LEFT STICK BUTTON  capture the distance and start   D-pad up/dn  hood +-0.25 deg   right/left  rpm +-25   (LEFT TRIGGER = coarse)
+ *   Y  SAVE the point   BACK  cancel   X  delete the last saved point (not while tuning)
  *   RIGHT STICK BUTTON       goal side: AUTO (the cell on the robot's side of the hive) -> audience cell -> FAR cell -> AUTO
  *                            (ShotControlTuning.goalSideAuto / goalForceFarCell; also in INIT; START saves it)
  *   START                    save ShotControlTuning to /sdcard/FIRST/settings/shot_control.properties
@@ -184,8 +185,7 @@ public class ShotTuner extends OpModeEX {
         if (!lastGamepad2.x && currentGamepad2.x) label(ShotCsv.LONG);
         if (!lastGamepad2.left_bumper && currentGamepad2.left_bumper) label(ShotCsv.LEFT);
         if (!lastGamepad2.right_bumper && currentGamepad2.right_bumper) label(ShotCsv.RIGHT);
-        String trim = ShotControlTuning.trimButtons(currentGamepad1, lastGamepad1);
-        if (trim != null) status = trim + "  (gamepad2 START saves)";
+        tuneButtons(r);
         if (!lastGamepad2.left_stick_button && currentGamepad2.left_stick_button) {
             shooterController.loadReducedModel();
             status = "reloaded: " + shooterController.reducedStatus;
@@ -263,6 +263,7 @@ public class ShotTuner extends OpModeEX {
         }
         pending.label = label;
         lastLabel = label;
+        if (tuning) tuneLabel = label;
         writePending();
         if (CAMPAIGN_ON) campaign.shotLabelled();
         status = "shot " + shotCount + " = " + ShotCsv.LABEL[label];
@@ -340,6 +341,115 @@ public class ShotTuner extends OpModeEX {
             put("CAMPAIGN", campaign.instruction());
         }
         put("log", logStatus);
+        put("TUNE POINTS", tuneLine(r));
         ShotDebug.goalBlock(shooterController, this::put);
+    }
+
+    // ------------------------------------------------------------------ distance tuning (real-world map for the ballistics)
+
+    /**
+     * Up to five (distance, hood, rpm) points that WORK on the real robot, saved to {@code tune_points_<time>.csv} next to the shot
+     * logs, to be fitted against the ballistics model. gamepad1: LEFT STICK BUTTON = capture the distance to the goal and start tuning
+     * (hood and wheel start at the solver's values and are held there); D-pad up / down = hood +- 0.25 deg, right / left = rpm +- 25
+     * (LEFT TRIGGER held = coarse: 1 deg / 100 rpm); fire and label shots as usual; Y = SAVE the point; BACK = cancel;
+     * X = delete the last saved point.
+     */
+    private static final int MAX_TUNE_POINTS = 5;
+    private static final String TUNE_HEADER = "point,range_in,range_at_save_in,hood_deg,hood_servo,rpm_real,rpm_model,rpm_actual,rpm_scale,"
+            + "battery_v,x_in,y_in,heading_deg,alliance,goal_cell,aim_x_in,aim_y_in,goal_inset_cm,goal_trim_x_cm,goal_trim_y_cm,"
+            + "solver_hood_deg,solver_rpm_real,shots_taken,last_label,time_s";
+    private final java.util.ArrayList<String> tuneRows = new java.util.ArrayList<>();
+    private boolean tuning;
+    private double tuneRange, tuneHood, tuneRpm, tuneSolverHood, tuneSolverRpm;
+    private int tuneShots0, tuneLabel = ShotCsv.NONE;
+    private String tunePath = "", tuneStatus = "press gamepad1 LEFT STICK BUTTON at a distance to start";
+    private String tuneStamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
+
+    private void tuneButtons(ReducedShotController r) {
+        final com.qualcomm.robotcore.hardware.Gamepad c = currentGamepad1, l = lastGamepad1;
+        if (!l.left_stick_button && c.left_stick_button) {
+            if (!r.hasModel() || !shooterController.reducedActive || !(r.result.d > 0.0)) {
+                tuneStatus = "cannot capture: targeting / model not running";
+            } else {
+                tuning = true;
+                tuneRange = r.result.d;
+                tuneSolverHood = r.hoodDeg;
+                tuneSolverRpm = r.rpmCmd;
+                tuneHood = tuneSolverHood;
+                tuneRpm = tuneSolverRpm;
+                tuneShots0 = shotCount;
+                tuneLabel = ShotCsv.NONE;
+                tuneStatus = f("captured %.1f in: adjust hood / rpm, shoot, then Y saves", tuneRange);
+            }
+        }
+        if (tuning) {
+            final boolean coarse = c.left_trigger > 0.5;
+            if (c.dpad_up && !l.dpad_up) tuneHood += coarse ? 1.0 : 0.25;
+            if (c.dpad_down && !l.dpad_down) tuneHood -= coarse ? 1.0 : 0.25;
+            if (c.dpad_right && !l.dpad_right) tuneRpm += coarse ? 100.0 : 25.0;
+            if (c.dpad_left && !l.dpad_left) tuneRpm -= coarse ? 100.0 : 25.0;
+            tuneHood = Math.max(ShotControlTuning.hoodMinDeg, Math.min(ShotControlTuning.hoodMaxDeg, tuneHood));
+            double rpmTop = r.rpmMaxEff > 0.0 ? r.rpmMaxEff : 6000.0;
+            tuneRpm = Math.max(500.0, Math.min(rpmTop, tuneRpm));
+            shooterController.forceRpm = tuneRpm;
+            shooterController.forceHoodDeg = tuneHood;
+            if (!l.back && c.back) {
+                tuning = false;
+                tuneStatus = "tuning cancelled (nothing saved)";
+            } else if (!l.y && c.y) {
+                saveTunePoint(r);
+            }
+        } else if (!l.x && c.x && !CAMPAIGN_ON && !tuneRows.isEmpty()) {
+            tuneRows.remove(tuneRows.size() - 1);
+            writeTunePoints();
+            tuneStatus = "deleted the last point; " + tuneRows.size() + " saved";
+        }
+    }
+
+    private void saveTunePoint(ReducedShotController r) {
+        if (tuneRows.size() >= MAX_TUNE_POINTS) {
+            tuneStatus = "already " + MAX_TUNE_POINTS + " points: delete one first (X, while not tuning)";
+            return;
+        }
+        int idx = tuneRows.size() + 1;
+        double rpmModel = tuneRpm / (ShotControlTuning.rpmScale > 0.05 ? ShotControlTuning.rpmScale : 1.0);
+        String row = f("%d,%.2f,%.2f,%.3f,%.4f,%.0f,%.1f,%.0f,%.3f,%.2f,%.2f,%.2f,%.1f,%s,%s,%.2f,%.2f,%.1f,%.1f,%.1f,%.3f,%.0f,%d,%s,%.1f",
+                idx, tuneRange, r.result.d, tuneHood, shooterController.hoodServoPos, tuneRpm, rpmModel, shooterController.RPM,
+                ShotControlTuning.rpmScale, shooterController.batteryVolts, r.teamX, r.teamY, r.teamHeading,
+                ShotControlTuning.blueAlliance ? "blue" : "red", r.goalFarCell ? "far" : "audience",
+                r.goalXcm / ShotFrame.CM_PER_IN, r.goalYcm / ShotFrame.CM_PER_IN, ShotControlTuning.goalInsetCm,
+                ShotControlTuning.goalTrimXcm, ShotControlTuning.goalTrimYcm, tuneSolverHood, tuneSolverRpm,
+                shotCount - tuneShots0, ShotCsv.LABEL[tuneLabel], getRuntime());
+        tuneRows.add(row);
+        boolean ok = writeTunePoints();
+        tuning = false;
+        tuneStatus = f("point %d saved (%.1f in, hood %.2f, rpm %.0f)%s", idx, tuneRange, tuneHood, tuneRpm, ok ? "" : "  !!! FILE WRITE FAILED")
+                + (Math.abs(r.result.d - tuneRange) > 2.0 ? "  WARNING: the robot moved " + f("%.1f", r.result.d - tuneRange) + " in since capture" : "");
+    }
+
+    /** Rewrites the whole file (at most five rows) so a crash never leaves half a point. */
+    private boolean writeTunePoints() {
+        try {
+            File dir = new File(LOG_DIR);
+            if (!dir.exists() && !dir.mkdirs()) throw new IOException("cannot create " + dir);
+            File fl = new File(dir, "tune_points_" + tuneStamp + ".csv");
+            try (FileWriter w = new FileWriter(fl, false)) {
+                w.write(TUNE_HEADER + "\n");
+                for (String s : tuneRows) w.write(s + "\n");
+            }
+            tunePath = fl.getPath();
+            return true;
+        } catch (IOException e) {
+            tunePath = "WRITE FAILED: " + e.getMessage();
+            return false;
+        }
+    }
+
+    private String tuneLine(ReducedShotController r) {
+        String head = tuning
+                ? f("TUNING at %.1f in (now %.1f): hood %.2f deg (solver %.2f), rpm %.0f (solver %.0f), rpm now %.0f | D-pad up/dn hood, r/l rpm, LT coarse | Y SAVE, BACK cancel",
+                tuneRange, r.result.d, tuneHood, tuneSolverHood, tuneRpm, tuneSolverRpm, shooterController.RPM)
+                : "not tuning (gamepad1 LEFT STICK BUTTON captures the distance)";
+        return f("%d/%d saved | %s | %s | %s", tuneRows.size(), MAX_TUNE_POINTS, head, tuneStatus, tunePath);
     }
 }

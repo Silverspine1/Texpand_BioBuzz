@@ -23,8 +23,15 @@ pub struct Config {
     pub ball_h_hi: i32,
     pub ball_s_min: i32,
     pub ball_v_min: i32,
-    /// no pose prior (nothing knows where the robot is): no wall pruning, no field filters, no tags
+    /// no pose prior (nothing knows where the robot is): no wall pruning, no field filters
     pub no_prior: bool,
+    /// no odometry at all: the pose comes from the AprilTags only (global tag search)
+    pub no_odom: bool,
+    /// 0 AUTO (predict from the pose when it is known, otherwise / when lost search the whole picture), 1 always search the
+    /// whole picture, 2 only predict from the pose
+    pub tag_mode: u8,
+    /// the field that exists [x0, x1, y0, y1] in inches: the full field, or a partial field with a wall along one side
+    pub field: [f64; 4],
     /// benchmark switch: never back off a tag cluster that does not decode
     pub tag_no_backoff: bool,
     /// kept for the gather probe command of fvtest (unused)
@@ -53,6 +60,9 @@ impl Default for Config {
             ball_s_min: 145,
             ball_v_min: 115,
             no_prior: false,
+            no_odom: false,
+            tag_mode: 0,
+            field: [-HALF_IN, HALF_IN, -HALF_IN, HALF_IN],
             tag_no_backoff: false,
             gather_probe: 0,
             floor_tol_y: 26,
@@ -100,6 +110,9 @@ pub struct RobotDet {
     pub width_in: f32,
     pub fx: f32,
     pub fy: f32,
+    /// estimated centre in the ROBOT frame (inches)
+    pub rx: f32,
+    pub ry: f32,
     pub yaw: f32,
     pub alliance: i8, // +1 red plate, -1 blue plate, 0 unknown
     pub conf: f32,
@@ -129,6 +142,12 @@ pub struct Timing {
 
 #[derive(Clone, Debug, Default)]
 pub struct FrameResult {
+    /// every blob the tag search tried (debug), which tag method produced the tags (0 none, 1 predicted, 2 whole-picture search),
+    /// and whether this frame's pose prior was valid (field coordinates of balls / robots are meaningful)
+    pub cands: Vec<crate::tagsearch::Cand>,
+    pub tag_method: u8,
+    pub tag_blobs: u32,
+    pub prior_valid: bool,
     pub balls: Vec<BallDet>,
     pub robots: Vec<RobotDet>,
     pub tags: Vec<crate::tags::TagDet>,
@@ -318,7 +337,8 @@ impl Pipeline {
         let p = &self.plan;
         let o = prior.to_field(p.cam.pos);
         let (st, ct) = prior.th.sin_cos();
-        let inside = !self.cfg.no_prior && o[0].abs() < HALF_IN && o[1].abs() < HALF_IN;
+        let fld = self.cfg.field;
+        let inside = !self.cfg.no_prior && o[0] > fld[0] && o[0] < fld[1] && o[1] > fld[2] && o[1] < fld[3];
         for c in 0..p.gw {
             let (sa, ca) = (p.col_sin[c] as f64, p.col_cos[c] as f64);
             let dx = ca * ct - sa * st;
@@ -327,14 +347,14 @@ impl Pipeline {
             if inside {
                 let mut t = f64::INFINITY;
                 if dx > 1e-9 {
-                    t = t.min((HALF_IN - o[0]) / dx);
+                    t = t.min((fld[1] - o[0]) / dx);
                 } else if dx < -1e-9 {
-                    t = t.min((-HALF_IN - o[0]) / dx);
+                    t = t.min((fld[0] - o[0]) / dx);
                 }
                 if dy > 1e-9 {
-                    t = t.min((HALF_IN - o[1]) / dy);
+                    t = t.min((fld[3] - o[1]) / dy);
                 } else if dy < -1e-9 {
-                    t = t.min((-HALF_IN - o[1]) / dy);
+                    t = t.min((fld[2] - o[1]) / dy);
                 }
                 rfar = rfar.min(t - self.cfg.wall_margin_in);
             }
@@ -649,7 +669,8 @@ impl Pipeline {
         let az = p.az_of_col(c - 0.5);
         let (rx, ry) = (p.cam.pos[0] + range * az.cos(), p.cam.pos[1] + range * az.sin());
         let f = prior.to_field([rx, ry, BALL_R]);
-        if !self.cfg.no_prior && (f[0].abs() > HALF_IN + 3.0 || f[1].abs() > HALF_IN + 3.0) {
+        let fld = self.cfg.field;
+        if !self.cfg.no_prior && (f[0] < fld[0] - 3.0 || f[0] > fld[1] + 3.0 || f[1] < fld[2] - 3.0 || f[1] > fld[3] + 3.0) {
             return None;
         }
         let dir = [el.cos() * az.cos(), el.cos() * az.sin(), el.sin()];
@@ -1105,7 +1126,8 @@ impl Pipeline {
         let (rcx, rcy) = if straight { (mx + 9.0 * ux, my + 9.0 * uy) } else { (near.rx as f64 + 9.0 * ux, near.ry as f64 + 9.0 * uy) };
         let f = prior.to_field([rcx, rcy, 0.0]);
         // a robot's centre is at least ~8 in from the wall: anything else is the wall base / venue
-        if !self.cfg.no_prior && (f[0].abs() > HALF_IN - 7.0 || f[1].abs() > HALF_IN - 7.0) {
+        let fld = self.cfg.field;
+        if !self.cfg.no_prior && (f[0] < fld[0] + 7.0 || f[0] > fld[1] - 7.0 || f[1] < fld[2] + 7.0 || f[1] > fld[3] - 7.0) {
             return;
         }
         let yaw_r = if straight { line_th } else { dir_b.1.atan2(dir_b.0) + std::f64::consts::FRAC_PI_2 };
@@ -1127,11 +1149,42 @@ impl Pipeline {
             width_in: width as f32,
             fx: f[0] as f32,
             fy: f[1] as f32,
+            rx: rcx as f32,
+            ry: rcy as f32,
             yaw: wrap_pi(yaw_f) as f32,
             alliance,
             conf: (n as f32 / 12.0).min(1.0),
             box_px,
         });
+    }
+
+    /// What the robot detector decided for every lattice cell, as source-image pixels: [u, v, class] with class 1 floor, 2 NOT floor
+    /// (the purple robot mask), 3 known element (HIVE), 4 ball. `include_floor` adds the floor cells. Returns the size of a cell in
+    /// source pixels too. Valid after process() of this frame.
+    pub fn debug_cells(&self, include_floor: bool, cap: usize, out: &mut Vec<[f32; 3]>) -> f32 {
+        out.clear();
+        let p = &self.plan;
+        for j in 0..self.ch {
+            for i in 0..self.cw {
+                let o = j * self.cw + i;
+                let (r, c) = (CS * j + CS / 2, CS * i + CS / 2);
+                let idx = r * p.gw + c;
+                let ball = self.ball_cover[o] != 0 || (self.stamp[idx] == self.frame_id && self.cells[idx * 4 + 3] & 1 != 0);
+                let class = match self.cls[o] {
+                    CLS_NOT => 2u8,
+                    CLS_KNOWN => 3,
+                    CLS_FLOOR => if ball { 4 } else if include_floor { 1 } else { 0 },
+                    _ => 0,
+                };
+                if class == 0 || out.len() >= cap {
+                    continue;
+                }
+                if let Some((u, v)) = p.grid_to_pixel(c as f64, r as f64) {
+                    out.push([u as f32, v as f32, class as f32]);
+                }
+            }
+        }
+        (p.cam.lens.f * CSF * p.d) as f32
     }
 
     /// Coarse class letters of one coarse column from the top (debug): . none, f floor, N not floor, K known.
