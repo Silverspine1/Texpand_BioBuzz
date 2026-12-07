@@ -38,6 +38,8 @@ public final class ReducedShotController {
         public boolean globalGoal = false;
         /** Trim of the goal in global field cm (the Odometry X / Y frame): +X = away from the audience wall, +Y = toward blue. */
         public double goalTrimXcm = 0.0, goalTrimYcm = 0.0;
+        /** Each hive cell moved this far toward the hive centre line (cm, along X). */
+        public double goalInsetCm = 0.0;
         /** Multiplies the commanded turret angle (1 = off). */
         public double turretScale = 1.0;
         /** Battery-limited wheel ceiling [rpm] (R4: ~0.98 x no-load rpm x V/12); <= 0 = the model's rpm_max.
@@ -429,7 +431,8 @@ public final class ReducedShotController {
             goalFarCell = globalGoal && P.goalForceFarCell;
         }
         if (globalGoal) {
-            double gx = goalFarCell ? ShotFrame.W_IN - modelAimX : modelAimX;
+            double aimIn = modelAimX + P.goalInsetCm / ShotFrame.CM_PER_IN;       // the model's cell is the audience one, left of centre
+            double gx = goalFarCell ? ShotFrame.W_IN - aimIn : aimIn;
             double gy = P.blueAlliance ? ShotFrame.W_IN - modelAimY : modelAimY;
             ShotFrame.redTeamInToJavaCm(gx, gy, goalTeam);
             goalDefaultXcm = goalTeam[0];

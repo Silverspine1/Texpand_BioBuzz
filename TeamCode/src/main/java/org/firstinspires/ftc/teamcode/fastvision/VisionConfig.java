@@ -29,8 +29,38 @@ public class VisionConfig {
      * START pose below.
      */
     public static boolean USE_ODOMETRY = true;
-    /** Robot start pose in field inches (origin = field centre, x toward the blue wall, y away from the audience). */
-    public static double START_X_IN = -50, START_Y_IN = -50, START_HEADING_DEG = 45;
+    /** Robot start pose in field inches (origin = field centre, x toward the blue wall, y away from the audience). Only used with odometry. */
+    public static double START_X_IN = 40, START_Y_IN = -50, START_HEADING_DEG = 90;
+    /**
+     * How the AprilTags are used: 0 = AUTO (predict them from the pose when it is known; search the whole picture when there is no
+     * pose, no odometry, or the pose is lost), 1 = always search the whole picture (the robot localises from the tags alone, even
+     * with odometry: use it to test that), 2 = only predict from the pose (fastest, needs the pose).
+     * Without odometry (USE_ODOMETRY off) the tags are searched in the whole picture whatever this says.
+     */
+    public static int TAG_MODE = 0;
+
+    // ---------------------------------------------------------------- the field
+    /**
+     * true = the field you have: 4 mats across (x) by 6 mats long (y, the direction the HIVEs face), with a wall along one side of the
+     * truss. false = the full 6 x 6 mat field. The robot detector uses this to know where the floor ends.
+     */
+    public static boolean PARTIAL_FIELD = true;
+    /** Partial field: the wall runs along the truss, WALL_X_IN from the field centre line. */
+    public static double PARTIAL_WALL_X_IN = 24;
+    /** Partial field: true = the wall is on the negative-x side of the truss (the field extends to positive x), false = mirrored. */
+    public static boolean PARTIAL_WALL_ON_NEGATIVE_X = true;
+
+    // ---------------------------------------------------------------- what is drawn / saved
+    /** Draw what the robot detector decided on the camera image: PURPLE = not floor (robot), BLUE = HIVE (known), YELLOW = ball. */
+    public static boolean SHOW_ROBOT_MASK = true;
+    /** Also draw the cells it calls floor (green). Heavy, only to check the floor colour model. */
+    public static boolean SHOW_FLOOR_CELLS = false;
+    /** Draw every AprilTag candidate the search tried (yellow = no code found, orange = decoded but disagrees, green = used). */
+    public static boolean SHOW_TAG_DEBUG = true;
+    /** Written into the file names and the notes of the saved images (gamepad1 BACK saves them): bright, dim, mixed, window ... */
+    public static String LIGHTING_LABEL = "normal";
+    /** Tick to save the images now (same as gamepad1 BACK); it unticks itself. */
+    public static boolean SAVE_IMAGES_NOW = false;
 
     // ---------------------------------------------------------------- ball colour (OpenCV HSV: H 0-179, S and V 0-255)
     public static int BALL_H_LOW = 14, BALL_H_HIGH = 30, BALL_S_MIN = 145, BALL_V_MIN = 115;
@@ -41,11 +71,12 @@ public class VisionConfig {
     public static String BACK_CAMERA_NAME = "Webcam 1";
     public static String FRONT_CAMERA_NAME = "Webcam 2";
     /**
-     * true = the camera's own auto exposure and gain (what a PC shows; the default). false = manual EXPOSURE_MS and GAIN below.
+     * true = the camera's own auto exposure and gain. false = manual EXPOSURE_MS and GAIN below (the default: auto exposure gave the
+     * dark picture on this camera under the SDK).
      * Manual exposure longer than one frame (about 33 ms) lowers the camera frame rate: 100 ms = at most 10 fps, 500 ms = 2 fps.
      * Too short gives the dark picture. The supported range is shown in the telemetry (EXTRA_TELEMETRY).
      */
-    public static boolean EXPOSURE_AUTO = true;
+    public static boolean EXPOSURE_AUTO = false;
     public static double EXPOSURE_MS = 20, GAIN = 100;
     /** Capture size. The mounts were designed for 1280 x 960 (4:3); smaller 4:3 sizes work but see less far. */
     public static int CAPTURE_WIDTH = 1280, CAPTURE_HEIGHT = 960;

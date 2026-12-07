@@ -23,6 +23,9 @@ pub struct TagDet {
     pub off_x: f32,
     pub off_y: f32,
     pub used: bool,
+    /// the robot pose this tag ALONE gives [x, y, heading, rms px] (debug), valid when pose_ok
+    pub pose: [f32; 4],
+    pub pose_ok: bool,
 }
 
 #[derive(Clone, Debug, Default)]

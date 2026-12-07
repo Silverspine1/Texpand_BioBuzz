@@ -27,6 +27,46 @@ public class Odometry extends SubSystem {
 
     double oldTime = 0;
 
+    /**
+     * Read the Pinpoint on its own thread. The I2C read is ~5.4 ms of hub round trips (profiler: odo_pinpointUpdate) and was
+     * blocking the loop; on a thread the loop just copies the newest sample. The sample is at most one read old (~6 ms).
+     */
+    public static boolean asyncRead = true;
+    private final Object odoLock = new Object();
+    private volatile boolean readerRun = false;
+    private Thread reader;
+
+    private void startReader() {
+        if (!asyncRead || reader != null) return;
+        readerRun = true;
+        reader = new Thread(() -> {
+            while (readerRun) {
+                try {
+                    synchronized (odoLock) {
+                        odo.update();
+                    }
+                    Thread.yield();
+                } catch (Throwable t) {
+                    return;   // hardware closed at OpMode end
+                }
+            }
+        }, "pinpoint-reader");
+        reader.setDaemon(true);
+        reader.start();
+    }
+
+    public void stopReader() {
+        readerRun = false;
+        Thread r = reader;
+        reader = null;
+        if (r != null) {
+            try {
+                r.join(100);
+            } catch (InterruptedException ignored) {
+            }
+        }
+    }
+
     Register[] onlyPosition = {
             Register.X_POSITION,
             Register.Y_POSITION,
@@ -86,6 +126,7 @@ public class Odometry extends SubSystem {
         odo.setEncoderDirections(GoBildaPinpointDriver.EncoderDirection.FORWARD,
                 GoBildaPinpointDriver.EncoderDirection.REVERSED);
         odo.resetPosAndIMU();
+        startReader();
     }
 
     public double headingError(double targetHeading) {
@@ -196,10 +237,12 @@ public class Odometry extends SubSystem {
     /** Writes a pending pose once the Pinpoint is READY. @return true if it was written this call. */
     private boolean applyPendingPose() {
         if (!posePending) return false;
-        if (odo.getDeviceStatus() != GoBildaPinpointDriver.DeviceStatus.READY) return false;
         double raw = pendingRaw > 180 ? pendingRaw - 360 : pendingRaw;
-        // inverse of the mapping in update(): X = startX - posX, Y = startY + posY, Heading = startHeading + raw
-        odo.setPosition(new Pose2D(DistanceUnit.CM, -pendingX, pendingY, AngleUnit.DEGREES, raw));
+        synchronized (odoLock) {
+            if (odo.getDeviceStatus() != GoBildaPinpointDriver.DeviceStatus.READY) return false;
+            // inverse of the mapping in update(): X = startX - posX, Y = startY + posY, Heading = startHeading + raw
+            odo.setPosition(new Pose2D(DistanceUnit.CM, -pendingX, pendingY, AngleUnit.DEGREES, raw));
+        }
         startX = 0;
         startY = 0;
         startHeading = 0;
@@ -231,7 +274,11 @@ public class Odometry extends SubSystem {
                 if (applyPendingPose() || posePending) return;
 
                 long tPin = LoopProfiler.t();
-                odo.update();
+                if (reader == null) {
+                    synchronized (odoLock) {
+                        odo.update();
+                    }
+                }
                 LoopProfiler.add(LoopProfiler.ODO_PINPOINT, tPin);
 
                 // Store previous velocities for Pinpoint acceleration calculation

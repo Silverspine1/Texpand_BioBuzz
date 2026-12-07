@@ -59,6 +59,10 @@ public class ShotControlTuning {
     // mirror symmetric across the red-blue axis, so the close cell is red 138.5 / 147.1 cm and blue 138.5 / 211.9 cm. The alliance
     // switch (gamepad2 RIGHT BUMPER) picks which one. Before 2026-11-02 blue was the 180 deg ROTATION of red = the FAR cell, 220.5 / 211.9:
     // 31 in too deep. The trim below is added to that cell (both axes in global cm); the Dashboard and the display show the sum.
+    // Both cells of the hive sit this much CLOSER TOGETHER than the model's aim point (each moved toward the hive centre line along
+    // X, i.e. toward the turret pivot's side of the hive). Measured 2026-12-07: the robot hit only when the goal was moved 8 cm
+    // inward, +8 trim on one side and -8 on the other. Applied to both cells and both alliances. Keep goalTrimXcm at 0 with this.
+    public static double goalInsetCm = 8.0;
     public static double goalTrimXcm = 0.0;
     public static double goalTrimYcm = 0.0;
     // gamepad2 D-pad: UP / DOWN = goal X +- step (away from / toward the audience wall), RIGHT / LEFT = goal Y +- step (toward blue /
@@ -156,6 +160,12 @@ public class ShotControlTuning {
 
     // Turret hold: while the robot is standing still the solved turret angle is only re-sent when it moves by more than this
     // (the odometry/vision noise in the solve otherwise makes the servos chase +-0.3 deg and the turret oscillates).
+    // Turret mechanical delay (s): how long the turret takes to follow a command. Measured from turret_log.csv (runs 30/31/35,
+    // 2026-12-07): the shaft trails the target by 2 loops = 56 ms at a 28 ms loop. The target also sits unchanged for half a
+    // solve period on average, so the commanded angle leads by rate * (turretDelayS + solvePeriodMs/2). 0 = off.
+    // Re-measure after loop-time changes (best-lag of actual vs target in turret_log.csv) and lower it as the loop gets faster.
+    public static double turretDelayS = 0.05;
+    public static double turretLeadMaxDeg = 8.0;
     public static double turretHoldBandDeg = 0.7;
     public static double turretHoldMaxSpeedIps = 2.0;
     public static double turretHoldMaxYawDps = 3.0;

@@ -10,6 +10,7 @@ pub mod pipeline;
 pub mod plan;
 pub mod system;
 pub mod tagdata;
+pub mod tagsearch;
 pub mod tagdb;
 pub mod tags;
 

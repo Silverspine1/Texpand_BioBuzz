@@ -1,5 +1,6 @@
 //! Both cameras + a small localizer: the odometry pose is corrected by the AprilTag fixes, and the corrected pose is the
-//! prior for the next frame (it prunes the work to the field and predicts where the tags are).
+//! prior for the next frame (it prunes the work to the field and predicts where the tags are). Without odometry (or when the
+//! pose is lost) the tags are searched in the whole picture and the robot localises from them alone.
 //!
 //! Thread safety: every camera pipeline sits behind its own lock and the localizer behind another, so different cameras can
 //! be processed by different threads at the same time (the same camera is processed one frame at a time).
@@ -8,9 +9,10 @@ use crate::geom::*;
 use crate::mountdata::MOUNTS;
 use crate::pipeline::*;
 use crate::tags::TagFinder;
+use crate::tagsearch::GlobalSearch;
 use std::sync::{Mutex, MutexGuard};
 
-pub const OUT_LEN: usize = 1200;
+pub const OUT_LEN: usize = 1600;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -57,6 +59,13 @@ impl Localizer {
         self.travelled = 0.0;
         self.fixes += 1;
     }
+    /// A whole-picture tag fix when the pose was lost: take it as it is.
+    pub fn force(&mut self, odom: Pose, fix: &crate::tags::PoseEst) {
+        self.off = [fix.x - odom.x, fix.y - odom.y, wrap_pi(fix.th - odom.th)];
+        self.since_fix_s = 0.0;
+        self.travelled = 0.0;
+        self.fixes += 1;
+    }
 }
 
 /// Localizer state as seen by the caller.
@@ -65,6 +74,10 @@ pub struct Est {
     pub pose: Pose,
     pub sigma_in: f64,
     pub fixes: u32,
+    /// the pose comes from a real source this frame (odometry, or a recent tag fix): field coordinates mean something
+    pub valid: bool,
+    /// HIVE rocker states as last inferred from the tags (red, blue)
+    pub tipped: [bool; 2],
 }
 
 /// Prior for one camera's current frame (set by `begin`, read by the two jobs of the frame).
@@ -73,11 +86,20 @@ struct Prior {
     prior: Pose,
     odom: Pose,
     sigma: f64,
+    valid: bool,
+    t: f64,
+}
+
+#[derive(Clone, Copy)]
+struct Fix {
+    pose: Pose,
+    t: f64,
 }
 
 pub struct VisionSystem {
     pipes: Vec<Mutex<Pipeline>>,
     tagfs: Vec<Mutex<TagFinder>>,
+    globals: Vec<Mutex<GlobalSearch>>,
     cams: Vec<Cam>,
     loc: Mutex<Localizer>,
     tipped: Mutex<[bool; 2]>,
@@ -85,6 +107,10 @@ pub struct VisionSystem {
     est: Mutex<Est>,
     priors: Mutex<[Prior; 2]>,
     cfg: Mutex<Config>,
+    last_fix: Mutex<Option<Fix>>,
+    last_cam_fix_t: Mutex<[f64; 2]>,
+    last_global_t: Mutex<[f64; 2]>,
+    fix_count: Mutex<u32>,
 }
 
 impl VisionSystem {
@@ -93,9 +119,11 @@ impl VisionSystem {
         let cams: Vec<Cam> = MOUNTS.iter().map(|m| Cam::new(m.name, lens, m.pos_mm, m.yaw_deg, m.pitch_down_deg, m.roll_deg)).collect();
         let pipes = MOUNTS.iter().zip(cams.iter()).map(|(m, c)| Mutex::new(Pipeline::new(c, m.selfmask, cfg.clone()))).collect();
         let tagfs = cams.iter().map(|c| Mutex::new(TagFinder::new(c))).collect();
+        let globals = MOUNTS.iter().zip(cams.iter()).map(|(m, c)| Mutex::new(GlobalSearch::new(c, m.selfmask))).collect();
         VisionSystem {
             pipes,
             tagfs,
+            globals,
             cams,
             loc: Mutex::new(Localizer::new()),
             tipped: Mutex::new([false, false]),
@@ -103,6 +131,10 @@ impl VisionSystem {
             est: Mutex::new(Est::default()),
             priors: Mutex::new([Prior::default(); 2]),
             cfg: Mutex::new(cfg),
+            last_fix: Mutex::new(None),
+            last_cam_fix_t: Mutex::new([-1e9; 2]),
+            last_global_t: Mutex::new([-1e9; 2]),
+            fix_count: Mutex::new(0),
         }
     }
 
@@ -120,8 +152,10 @@ impl VisionSystem {
 
     pub fn reset_localizer(&self, p: Pose) {
         lock(&self.loc).reset();
-        *lock(&self.est) = Est { pose: p, sigma_in: 3.0, fixes: 0 };
+        *lock(&self.est) = Est { pose: p, sigma_in: 3.0, fixes: 0, valid: true, tipped: *lock(&self.tipped) };
         *lock(&self.last_t) = None;
+        *lock(&self.last_fix) = None;
+        *lock(&self.fix_count) = 0;
     }
 
     pub fn est(&self) -> Est {
@@ -137,20 +171,34 @@ impl VisionSystem {
         f(&mut lock(&self.pipes[cam]))
     }
 
-    /// Start of a frame of camera `cam`: the odometry pose goes through the localizer and becomes the prior of both jobs.
+    /// Start of a frame of camera `cam`: the pose prior of both jobs. With odometry it goes through the localizer; without,
+    /// the prior is the last tag fix (invalid until the first fix, and again when the fixes stop for a while).
     pub fn begin(&self, cam: usize, odom: Pose, t_s: f64) {
+        let cfg = lock(&self.cfg).clone();
         let mut last = lock(&self.last_t);
         let dt = last.map(|l| (t_s - l).max(0.0)).unwrap_or(0.0);
         *last = Some(t_s);
-        let mut loc = lock(&self.loc);
-        let prior = loc.predict(odom, dt);
-        lock(&self.priors)[cam] = Prior { prior, odom, sigma: loc.sigma_in };
-        *lock(&self.est) = Est { pose: prior, sigma_in: loc.sigma_in, fixes: loc.fixes };
+        let tipped = *lock(&self.tipped);
+        if cfg.no_odom {
+            let fix = *lock(&self.last_fix);
+            let fixes = *lock(&self.fix_count);
+            let (prior, valid, sigma) = match fix {
+                Some(f) if t_s - f.t < 2.5 => (f.pose, true, (1.5 + 4.0 * (t_s - f.t)).min(8.0)),
+                _ => (Pose::default(), false, 30.0),
+            };
+            lock(&self.priors)[cam] = Prior { prior, odom: prior, sigma, valid, t: t_s };
+            *lock(&self.est) = Est { pose: prior, sigma_in: sigma, fixes, valid, tipped };
+        } else {
+            let mut loc = lock(&self.loc);
+            let prior = loc.predict(odom, dt);
+            lock(&self.priors)[cam] = Prior { prior, odom, sigma: loc.sigma_in, valid: true, t: t_s };
+            *lock(&self.est) = Est { pose: prior, sigma_in: loc.sigma_in, fixes: loc.fixes, valid: true, tipped };
+        }
     }
 
     /// Prior without the localizer (host evaluation).
-    pub fn begin_with_prior(&self, cam: usize, prior: Pose, sigma: f64) {
-        lock(&self.priors)[cam] = Prior { prior, odom: prior, sigma };
+    pub fn begin_with_prior(&self, cam: usize, prior: Pose, sigma: f64, valid: bool) {
+        lock(&self.priors)[cam] = Prior { prior, odom: prior, sigma, valid, t: 0.0 };
     }
 
     /// Job 1 of a frame: balls and robots.
@@ -159,46 +207,114 @@ impl VisionSystem {
         let tipped = *lock(&self.tipped);
         let mut pipe = lock(&self.pipes[cam]);
         pipe.cfg.pose_sigma_in = pr.sigma;
+        let user_no_prior = pipe.cfg.no_prior;
+        pipe.cfg.no_prior = user_no_prior || !pr.valid;
         pipe.process::<B>(px, stride, pr.prior, tipped);
-        pipe.result.clone()
+        pipe.cfg.no_prior = user_no_prior;
+        let mut r = pipe.result.clone();
+        r.prior_valid = pr.valid;
+        r
     }
 
-    /// Job 2 of a frame: AprilTags and the pose fix (the fix goes back into the localizer).
+    /// Job 2 of a frame: AprilTags and the pose fix. Predicts the tags from the pose when it is known; searches the whole
+    /// picture when it is not (or when the pose is lost).
     pub fn tags<const B: usize>(&self, cam: usize, px: &[u8], stride: usize, use_localizer: bool) -> FrameResult {
         let mut res = FrameResult::default();
         let cfg = lock(&self.cfg).clone();
-        if !cfg.do_tags || cfg.no_prior {
+        if !cfg.do_tags {
             return res;
         }
         let pr = lock(&self.priors)[cam];
-        let tipped = *lock(&self.tipped);
+        let mut tipped = *lock(&self.tipped);
         let t0 = std::time::Instant::now();
-        let (tags, pose, prof) = {
+        let t = pr.t;
+        let mut pose = None;
+        let mut tags = Vec::new();
+        let mut method = 0u8;
+        let mut prof = [0f32; 8];
+        let mut global_us = 0.0f32;
+        let predict_ok = pr.valid && cfg.tag_mode != 1;
+        if predict_ok {
             let mut tf = lock(&self.tagfs[cam]);
             tf.sigma_in = pr.sigma;
             tf.no_backoff = cfg.tag_no_backoff;
-            let (tags, pose) = tf.run::<B>(&self.cams[cam], px, stride, pr.prior, tipped);
-            (tags, pose, tf.prof)
-        };
-        let us = t0.elapsed().as_secs_f32() * 1e6;
-        if use_localizer {
-            if let Some(p) = &pose {
-                let mut loc = lock(&self.loc);
-                loc.update(pr.odom, p);
-                *lock(&self.est) = Est {
-                    pose: Pose { x: pr.odom.x + loc.off[0], y: pr.odom.y + loc.off[1], th: pr.odom.th + loc.off[2] },
-                    sigma_in: loc.sigma_in,
-                    fixes: loc.fixes,
-                };
+            let (tg, ps) = tf.run::<B>(&self.cams[cam], px, stride, pr.prior, tipped);
+            prof = tf.prof;
+            if ps.is_some() {
+                method = 1;
+            }
+            tags = tg;
+            pose = ps;
+        }
+        let since_fix = t - lock(&self.last_cam_fix_t)[cam];
+        let want_global = cfg.tag_mode == 1 || (cfg.tag_mode == 0 && (!pr.valid || (pose.is_none() && since_fix > 1.0)));
+        if want_global && (cfg.tag_mode == 1 || t - lock(&self.last_global_t)[cam] >= 0.12) {
+            lock(&self.last_global_t)[cam] = t;
+            let g = lock(&self.globals[cam]).run::<B>(&self.cams[cam], px, stride);
+            global_us = g.us;
+            res.tag_blobs = g.blobs;
+            res.cands = g.cands;
+            if g.pose.is_some() {
+                pose = g.pose.clone();
+                tags = g.tags;
+                tipped = g.tipped;
+                method = 2;
+            } else if pose.is_none() {
+                tags = g.tags;
             }
         }
+        // per-tag individual poses (debug)
+        if method == 1 {
+            if let Some(p) = &pose {
+                let gs = lock(&self.globals[cam]);
+                for d in tags.iter_mut() {
+                    if let Some(sp) = gs.single_pose(&self.cams[cam], d, tipped, Some([p.x, p.y, p.th])) {
+                        d.pose = [sp[0] as f32, sp[1] as f32, sp[2] as f32, sp[3] as f32];
+                        d.pose_ok = true;
+                    }
+                }
+            }
+        }
+        if let Some(p) = &pose {
+            lock(&self.last_cam_fix_t)[cam] = t;
+            if method == 2 {
+                *lock(&self.tipped) = tipped;
+            }
+            if use_localizer {
+                let fixpose = Pose { x: p.x, y: p.y, th: p.th };
+                *lock(&self.last_fix) = Some(Fix { pose: fixpose, t });
+                let mut fc = lock(&self.fix_count);
+                *fc += 1;
+                if cfg.no_odom {
+                    *lock(&self.est) = Est { pose: fixpose, sigma_in: p.sx.max(p.sy) as f64 + 0.5, fixes: *fc, valid: true, tipped };
+                } else {
+                    let mut loc = lock(&self.loc);
+                    if method == 2 && pr.sigma > 3.0 {
+                        loc.force(pr.odom, p);
+                    } else {
+                        loc.update(pr.odom, p);
+                    }
+                    *lock(&self.est) = Est {
+                        pose: Pose { x: pr.odom.x + loc.off[0], y: pr.odom.y + loc.off[1], th: pr.odom.th + loc.off[2] },
+                        sigma_in: loc.sigma_in,
+                        fixes: loc.fixes,
+                        valid: true,
+                        tipped,
+                    };
+                }
+            }
+        }
+        let us = t0.elapsed().as_secs_f32() * 1e6;
         res.tags = tags;
         res.pose = pose;
+        res.tag_method = method;
+        res.prior_valid = pr.valid;
         res.timing.tags_us = us;
         res.timing.total_us = us;
         res.timing.prof[13..18].copy_from_slice(&prof[0..5]);
         res.timing.prof[18] = prof[5];
         res.timing.prof[19] = prof[6];
+        res.timing.prof[23] = global_us;
         res
     }
 
@@ -212,30 +328,44 @@ impl VisionSystem {
 
     /// Both jobs with an explicit prior and no localizer (host evaluation against ground truth).
     pub fn process_with_prior<const B: usize>(&self, cam: usize, px: &[u8], stride: usize, prior: Pose, sigma: f64) -> FrameResult {
-        self.begin_with_prior(cam, prior, sigma);
+        self.begin_with_prior(cam, prior, sigma, true);
         let mut r = self.vision::<B>(cam, px, stride);
         merge_tags(&mut r, self.tags::<B>(cam, px, stride, false));
         r
+    }
+
+    /// The lattice cells' decisions of the last frame of this camera (source pixels + class), and the cell size in pixels.
+    pub fn debug_cells(&self, cam: usize, include_floor: bool, cap: usize, out: &mut Vec<[f32; 3]>) -> f32 {
+        lock(&self.pipes[cam]).debug_cells(include_floor, cap, out)
     }
 }
 
 pub fn merge_tags(r: &mut FrameResult, t: FrameResult) {
     r.tags = t.tags;
     r.pose = t.pose;
+    r.cands = t.cands;
+    r.tag_method = t.tag_method;
+    r.tag_blobs = t.tag_blobs;
     r.timing.tags_us = t.timing.tags_us;
     r.timing.total_us += t.timing.total_us;
     for k in 13..20 {
         r.timing.prof[k] = t.timing.prof[k];
     }
+    r.timing.prof[23] = t.timing.prof[23];
 }
 
-
+/// Flat encoding of a frame result for the Java side / the viewer. Layout (doubles):
 /// [0] version, [1] status, [2] n balls, [3] n robots, [4] n tags, [5] pose valid, [6..14] timing (total, spans, gather,
 /// balls, robots, tags [us], active cells, grid cells), [16..20] tag pose x y th rms_px, [20..23] its sigma x y th,
 /// [23] tags used, [24..27] localizer estimate x y th, [27] localizer sigma [in], [28] fixes.
 /// then balls at 32 (12 doubles each, max 32), robots at 416 (48 each, max 8), tags at 800 (20 each, max 16),
-/// profiler slots at 1100 (24).
-pub fn encode(res: &FrameResult, est: &Est, out: &mut [f64]) {
+/// profiler slots at 1100 (24),
+/// camera-relative positions: balls at 1200 (forward, left; 2 each), robots at 1264 (forward, left, distance; 3 each),
+/// tag individual poses at 1336 (x, y, heading, rms px, valid; 5 each, max 16 -> 1416),
+/// tag-search candidates at 1416 (status, id, ham, 8 corner coordinates; 11 each, max 12 -> 1548),
+/// [1560] tag method (0 none, 1 predicted, 2 whole-picture search), [1561] candidate count, [1562] blobs examined,
+/// [1563] prior valid, [1564] est valid, [1565] tipped bits (red 1, blue 2), [1566] camera yaw (deg).
+pub fn encode(res: &FrameResult, est: &Est, cam: &Cam, out: &mut [f64]) {
     for v in out.iter_mut().take(OUT_LEN) {
         *v = 0.0;
     }
@@ -257,9 +387,17 @@ pub fn encode(res: &FrameResult, est: &Est, out: &mut [f64]) {
     out[24..27].copy_from_slice(&[est.pose.x, est.pose.y, est.pose.th]);
     out[27] = est.sigma_in;
     out[28] = est.fixes as f64;
+    let (cy, sy) = (cam.yaw.cos(), cam.yaw.sin());
+    let rel = |rx: f64, ry: f64| -> (f64, f64) {
+        let (dx, dy) = (rx - cam.pos[0], ry - cam.pos[1]);
+        (dx * cy + dy * sy, -dx * sy + dy * cy)
+    };
     for (i, b) in res.balls.iter().take(32).enumerate() {
         let o = 32 + i * 12;
         out[o..o + 12].copy_from_slice(&[b.u as f64, b.v as f64, b.rad_px as f64, b.range as f64, b.rx as f64, b.ry as f64, b.fx as f64, b.fy as f64, b.n_cluster as f64, b.area as f64, b.c as f64, b.r as f64]);
+        let (f, l) = rel(b.rx as f64, b.ry as f64);
+        out[1200 + 2 * i] = f;
+        out[1201 + 2 * i] = l;
     }
     for (i, r) in res.robots.iter().take(8).enumerate() {
         let o = 416 + i * 48;
@@ -275,6 +413,10 @@ pub fn encode(res: &FrameResult, est: &Est, out: &mut [f64]) {
             out[o + 25 + 2 * k] = c.v as f64;
         }
         out[o + 46] = nc as f64;
+        let (f, l) = rel(r.rx as f64, r.ry as f64);
+        out[1264 + 3 * i] = f;
+        out[1265 + 3 * i] = l;
+        out[1266 + 3 * i] = f.hypot(l);
     }
     for (i, t) in res.tags.iter().take(16).enumerate() {
         let o = 800 + i * 20;
@@ -284,5 +426,24 @@ pub fn encode(res: &FrameResult, est: &Est, out: &mut [f64]) {
             out[o + 5 + 2 * k] = t.corners[k][1] as f64;
         }
         out[o + 12..o + 17].copy_from_slice(&[t.centre[0] as f64, t.centre[1] as f64, t.contrast as f64, t.off_x as f64, t.off_y as f64]);
+        let q = 1336 + i * 5;
+        out[q..q + 5].copy_from_slice(&[t.pose[0] as f64, t.pose[1] as f64, t.pose[2] as f64, t.pose[3] as f64, t.pose_ok as u8 as f64]);
     }
+    for (i, c) in res.cands.iter().take(12).enumerate() {
+        let o = 1416 + i * 11;
+        out[o] = c.status as f64;
+        out[o + 1] = c.id as f64;
+        out[o + 2] = c.ham as f64;
+        for k in 0..4 {
+            out[o + 3 + 2 * k] = c.corners[k][0] as f64;
+            out[o + 4 + 2 * k] = c.corners[k][1] as f64;
+        }
+    }
+    out[1560] = res.tag_method as f64;
+    out[1561] = res.cands.len().min(12) as f64;
+    out[1562] = res.tag_blobs as f64;
+    out[1563] = res.prior_valid as u8 as f64;
+    out[1564] = est.valid as u8 as f64;
+    out[1565] = est.tipped[0] as u8 as f64 + 2.0 * est.tipped[1] as u8 as f64;
+    out[1566] = cam.yaw.to_degrees();
 }

@@ -17,17 +17,17 @@ public final class FastVision {
         System.loadLibrary("fastvision");
     }
 
-    public static final int OUT_LEN = 1200;
-    /** configure() flags */
-    public static final int BALLS = 1, ROBOTS = 2, TAGS = 4, BENCH_NO_TAG_BACKOFF = 8, NO_PRIOR = 16;
-    /** setParam() ids */
-    public static final int P_BALL_H_LOW = 0, P_BALL_H_HIGH = 1, P_BALL_S_MIN = 2, P_BALL_V_MIN = 3, P_ROBOT_FLOOR_TOL = 4;
+    public static final int OUT_LEN = 1600;
+    /** configure() flags. NO_ODOM: the robot pose comes from the AprilTags alone (they are searched in the whole picture). */
+    public static final int BALLS = 1, ROBOTS = 2, TAGS = 4, BENCH_NO_TAG_BACKOFF = 8, NO_PRIOR = 16, NO_ODOM = 32;
+    /** setParam() ids. P_TAG_MODE: 0 auto, 1 always search the whole picture, 2 only predict from the pose. */
+    public static final int P_BALL_H_LOW = 0, P_BALL_H_HIGH = 1, P_BALL_S_MIN = 2, P_BALL_V_MIN = 3, P_ROBOT_FLOOR_TOL = 4, P_TAG_MODE = 5;
 
     public static final String[] PROF_NAMES = {"spans", "balls: seed lattice", "balls: window fetch", "balls: runs", "balls: link",
             "balls: components+out", "robots: coarse", "robots: HIVE hull mask", "robots: frame mask", "robots: floor model",
             "robots: classify", "robots: column scan", "robots: group+box", "tags: lattice", "tags: resample",
             "tags: threshold+components", "tags: decode", "tags: pose solve", "tags: clusters tried (n)",
-            "tags: patch pixels (n)", "balls: runs (n)", "robots: contacts (n)", "image cells read (n)", "unused"};
+            "tags: patch pixels (n)", "balls: runs (n)", "robots: contacts (n)", "image cells read (n)", "tags: whole-picture search"};
 
     private FastVision() { }
 
@@ -40,6 +40,16 @@ public final class FastVision {
     public static native int configure(long handle, int flags, int hiveRedTipped, int hiveBlueTipped);
 
     public static native int setParam(long handle, int id, double value);
+
+    /** The field that exists, inches (x0 x1 y0 y1): a partial field has a wall along one side. */
+    public static native int setField(long handle, double x0, double x1, double y0, double y1);
+
+    /**
+     * What the robot detector decided for every lattice cell of the last frame of `cam`: out[0] = cell size in source pixels, then
+     * (u, v, class) per cell: 1 floor, 2 NOT floor (the purple robot mask), 3 known element (HIVE), 4 ball. out holds 1 + 3 * capCells doubles.
+     * Returns the number of cells.
+     */
+    public static native int debugCells(long handle, int cam, int includeFloor, long out, int capCells);
 
     public static native int resetLocalizer(long handle, double x, double y, double th);
 
@@ -69,6 +79,14 @@ public final class FastVision {
         public double[][] balls = new double[32][];   // u, v, radius px, range in, field x, field y, cluster size
         public double[][] robots = new double[8][];   // field x, field y, yaw, range, width, alliance, conf, box[16], n contacts, contacts
         public double[][] tags = new double[16][];    // id, ham, used, corners[8], centre[2]
+        // ---- relative to the camera and debugging
+        public double[][] ballRel = new double[32][];  // forward, left (inches from the camera, along the camera's ground direction)
+        public double[][] robotRel = new double[8][];  // forward, left, distance
+        public double[][] tagPose = new double[16][];  // the robot pose this tag alone gives: x, y, heading rad, rms px, valid
+        public double[][] cands = new double[12][];    // tag-search blobs: status (1 no code, 2 decoded, 3 disagrees), id, ham, corners[8]
+        public int nCands, tagMethod, blobs, tippedBits;
+        public boolean priorValid, estValid;
+        public double camYawDeg, globalSearchUs;
 
         public void decode(double[] o) {
             nBalls = (int) o[2];
@@ -80,9 +98,29 @@ public final class FastVision {
             activeCells = o[12]; gridCells = o[13];
             poseX = o[16]; poseY = o[17]; poseTh = o[18]; poseRmsPx = o[19]; poseTags = (int) o[23];
             estX = o[24]; estY = o[25]; estTh = o[26]; estSigma = o[27]; fixes = o[28];
+            tagMethod = (int) o[1560];
+            nCands = (int) o[1561];
+            blobs = (int) o[1562];
+            priorValid = o[1563] != 0;
+            estValid = o[1564] != 0;
+            tippedBits = (int) o[1565];
+            camYawDeg = o[1566];
+            globalSearchUs = prof[23];
             for (int i = 0; i < nBalls; i++) {
                 int p = 32 + i * 12;
                 balls[i] = new double[]{o[p], o[p + 1], o[p + 2], o[p + 3], o[p + 6], o[p + 7], o[p + 8]};
+                ballRel[i] = new double[]{o[1200 + 2 * i], o[1201 + 2 * i]};
+            }
+            for (int i = 0; i < nRobots; i++) robotRel[i] = new double[]{o[1264 + 3 * i], o[1265 + 3 * i], o[1266 + 3 * i]};
+            for (int i = 0; i < nTags; i++) {
+                int q = 1336 + i * 5;
+                tagPose[i] = new double[]{o[q], o[q + 1], o[q + 2], o[q + 3], o[q + 4]};
+            }
+            for (int i = 0; i < nCands; i++) {
+                int q = 1416 + i * 11;
+                double[] c = new double[11];
+                System.arraycopy(o, q, c, 0, 11);
+                cands[i] = c;
             }
             for (int i = 0; i < nRobots; i++) {
                 int p = 416 + i * 48;
@@ -108,12 +146,21 @@ public final class FastVision {
         public void takeTags(Result t) {
             nTags = t.nTags;
             tags = t.tags;
+            tagPose = t.tagPose;
+            cands = t.cands;
+            nCands = t.nCands;
+            tagMethod = t.tagMethod;
+            blobs = t.blobs;
+            tippedBits = t.tippedBits;
+            estValid = t.estValid;
+            globalSearchUs = t.globalSearchUs;
             poseValid = t.poseValid;
             poseX = t.poseX; poseY = t.poseY; poseTh = t.poseTh; poseRmsPx = t.poseRmsPx; poseTags = t.poseTags;
             estX = t.estX; estY = t.estY; estTh = t.estTh; estSigma = t.estSigma; fixes = t.fixes;
             tagsUs = t.tagsUs;
             totalUs += t.totalUs;
             for (int k = 13; k < 20; k++) prof[k] = t.prof[k];
+            prof[23] = t.prof[23];
         }
     }
 }
