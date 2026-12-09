@@ -104,6 +104,12 @@ public final class FastVision {
         public int nCands, tagMethod, blobs, tippedBits;
         public boolean priorValid, estValid;
         public double camYawDeg, globalSearchUs;
+        /**
+         * When the frame was exposed, System.nanoTime() clock (set by FastVisionRunner, not by the native decode). frameFromCamera = the
+         * camera's own capture time; false = estimated from the arrival time minus VisionConfig.FRAME_LATENCY_MS (simulated feed).
+         */
+        public long frameNanos;
+        public boolean frameFromCamera;
         // ---- goal (our HIVE rocker), vision job with the GOAL flag
         /** this frame: measured (ran), angle valid, angle (deg about the field x axis, red rests at -30, blue at +30), fit cost,
          *  contrast, our-colour cells, visible share, reason (GOAL_REASONS), time (us) */

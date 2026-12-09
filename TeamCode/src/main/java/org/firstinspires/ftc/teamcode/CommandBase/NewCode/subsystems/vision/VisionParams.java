@@ -1,8 +1,8 @@
 package org.firstinspires.ftc.teamcode.CommandBase.NewCode.subsystems.vision;
 
 /**
- * Plain-data copy of every number the vision stack uses. The pure-Java core (BallCamera,
- * ClusterDetector, BallMap, CollectPlanner) only ever sees this class, so it can be unit
+ * Plain-data copy of every number the collect stack uses. The pure-Java core (BallMap,
+ * CollectPlanner) only ever sees this class, so it can be unit
  * tested on a PC. {@link VisionSubsystem} owns the @Config fields you edit in FTC Dashboard
  * and copies them in here each loop.
  *
@@ -10,24 +10,10 @@ package org.firstinspires.ftc.teamcode.CommandBase.NewCode.subsystems.vision;
  */
 public final class VisionParams {
 
-    // ---- camera (see VisionSubsystem for the descriptions). Team mount: 20 cm fwd, 22 cm up, 50 deg down. ----
-    public int workWidth = 320, workHeight = 240;
-    public double hfovDeg = 120;
-    public double lensRectMix = 0.0;               // 0 = equidistant (ELP MHV120), 1 = pinhole
-    public double camForwardCm = 20, camLeftCm = 0, camHeightCm = 22, camPitchDownDeg = 50, camYawDeg = 0;
     public double ballRadiusCm = 3.556;            // POLLEN: 2.8 in diameter
 
     // ---- frame handedness: +1 = robot-left is (-sin h, cos h) in the odometry frame, -1 = mirrored ----
     public int lateralSign = -1;
-
-    // ---- detector ----
-    public double scoreMin = 0.30, newMin = 0.18, floorPenalty = 1.0;
-    public double sepFrac = 0.80;                  // centres closer than this x 2R (on the floor) cannot both be balls
-    public double imgSepFrac = 0.55;               // same rule in the image: closer than this x (r1 + r2)
-    public double dupFrac = 0.35;                  // a pick blocks candidates this x 2R away (same ball)
-    public double uniqueMin = 0.04;                // fraction of its disc a ball must explain alone
-    public double radiusScale = 1.0, minRadiusPx = 2.2, maxRangeCm = 200, holeFrac = 0.30;
-    public int maxBalls = 24;
 
     // ---- tracker ----
     public double gateCm = 5, memoryS = 3.0;
@@ -35,6 +21,9 @@ public final class VisionParams {
     public double confirmCloseCm = 36, viewMarginPx = 10, minViewRangeCm = 15, maxViewRangeCm = 140;
     public double measSigma0Cm = 1.3, measSigmaPerCm = 0.018, poseSigmaCm = 0.6, calibK = 0.0005;
     public double maxDetRangeCm = 130, fieldHalfXCm = 179.5, fieldHalfYCm = 179.5, outsideRejectCm = 15;
+    /** Centre of the field in the odometry frame, cm. The team frame has its origin in a corner, so the centre is half the field width
+     *  (359 cm) from it; fieldHalfXCm / fieldHalfYCm are measured from here (0 would be a centre-origin frame). */
+    public double fieldCentreXCm = 179.5, fieldCentreYCm = 179.5;
 
     // ---- intake (relative to the chassis centre) ----
     public double intakeForwardCm = 38.1;     // where a ball starts being pulled in

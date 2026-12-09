@@ -394,6 +394,7 @@ public class ShooterController extends SubSystem {
         p.goalTrimYcm = ShotControlTuning.goalTrimYcm;
         p.turretScale = ShotControlTuning.turretScale > 0.5 ? ShotControlTuning.turretScale : 1.0;
         p.turretTrimDeg = ShotControlTuning.turretTrimDeg;
+        p.hoodTrimDeg = ShotControlTuning.hoodTrimDeg;
         p.gateProtect = ShotControlTuning.gateProtect;
         p.gateTurRelTolDeg = ShotControlTuning.gateTurRelTolDeg;
         p.gateTurErrDeg = ShotControlTuning.gateTurErrDeg;

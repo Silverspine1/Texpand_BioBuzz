@@ -91,8 +91,8 @@ public final class CollectPlanner {
 
     private double[] clamp(double[] c) {
         double mx = p.wallMarginCm - 2.5;
-        return new double[]{Math.max(-p.fieldHalfXCm + mx, Math.min(p.fieldHalfXCm - mx, c[0])),
-                Math.max(-p.fieldHalfYCm + mx, Math.min(p.fieldHalfYCm - mx, c[1]))};
+        return new double[]{p.fieldCentreXCm + Math.max(-p.fieldHalfXCm + mx, Math.min(p.fieldHalfXCm - mx, c[0] - p.fieldCentreXCm)),
+                p.fieldCentreYCm + Math.max(-p.fieldHalfYCm + mx, Math.min(p.fieldHalfYCm - mx, c[1] - p.fieldCentreYCm))};
     }
 
     private static double wrap(double a) {
@@ -239,9 +239,10 @@ public final class CollectPlanner {
 
     /** A ball nearly touching a wall can only be taken head-on: returns {stageX, stageY, c1x, c1y} or null. */
     private double[] wallStage(double[] prev, double[] ball, double[] c1) {
-        double dx = p.fieldHalfXCm - Math.abs(ball[0]), dy = p.fieldHalfYCm - Math.abs(ball[1]);
+        double bx = ball[0] - p.fieldCentreXCm, by = ball[1] - p.fieldCentreYCm;
+        double dx = p.fieldHalfXCm - Math.abs(bx), dy = p.fieldHalfYCm - Math.abs(by);
         if (Math.min(dx, dy) > p.wallTouchCm) return null;
-        double[] n = dx <= dy ? new double[]{Math.signum(ball[0]), 0} : new double[]{0, Math.signum(ball[1])};
+        double[] n = dx <= dy ? new double[]{Math.signum(bx), 0} : new double[]{0, Math.signum(by)};
         double ux = c1[0] - prev[0], uy = c1[1] - prev[1];
         double L = Math.hypot(ux, uy);
         if (L > 1e-6 && (ux * n[0] + uy * n[1]) / L > 0.77) return null;

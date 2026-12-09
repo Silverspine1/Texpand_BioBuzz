@@ -1,17 +1,11 @@
 package org.firstinspires.ftc.teamcode.CommandBase.NewCode.subsystems.vision;
 
-import android.util.Size;
-
 import com.acmerobotics.dashboard.FtcDashboard;
 import com.acmerobotics.dashboard.canvas.Canvas;
 import com.acmerobotics.dashboard.config.Config;
 import com.acmerobotics.dashboard.telemetry.TelemetryPacket;
-import com.qualcomm.robotcore.hardware.HardwareMap;
 
 import org.firstinspires.ftc.robotcore.external.Telemetry;
-import org.firstinspires.ftc.robotcore.external.hardware.camera.WebcamName;
-import org.firstinspires.ftc.robotcore.external.hardware.camera.controls.ExposureControl;
-import org.firstinspires.ftc.robotcore.external.hardware.camera.controls.GainControl;
 import org.firstinspires.ftc.teamcode.CommandBase.NewCode.subsystems.Drive.Pathing.Follower.Follower;
 import org.firstinspires.ftc.teamcode.CommandBase.NewCode.subsystems.Drive.Pathing.PathGeneration.PathsManager;
 import org.firstinspires.ftc.teamcode.CommandBase.NewCode.subsystems.Drive.Pathing.PathGeneration.commands.SectionBuilder;
@@ -19,11 +13,9 @@ import org.firstinspires.ftc.teamcode.CommandBase.NewCode.subsystems.Drive.Pathi
 import org.firstinspires.ftc.teamcode.CommandBase.NewCode.subsystems.Drive.Pathing.RobotUtilities.RobotConfig;
 import org.firstinspires.ftc.teamcode.CommandBase.NewCode.subsystems.Drive.Pathing.RobotUtilities.Vector2D;
 import org.firstinspires.ftc.teamcode.CommandBase.OpModeEX;
-import org.firstinspires.ftc.vision.VisionPortal;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.TimeUnit;
 
 import dev.weaponboy.nexus_command_base.Commands.LambdaCommand;
 import dev.weaponboy.nexus_command_base.Subsystem.SubSystem;
@@ -31,21 +23,18 @@ import dev.weaponboy.nexus_command_base.Subsystem.SubSystem;
 /**
  * VISION COLLECT subsystem (registered in OpModeEX as {@code vision}).
  *
- * What it does: sees the balls with the intake camera, which is mounted on the BACK intake. It keeps a map of
- * their field positions (so a ball that leaves the picture is still remembered for MEMORY_S), plans the fastest
- * route that sweeps them into the intake, follows it with the Nexus Follower and holds the intake on. The robot
- * reverses into the balls, so the back of the robot leads. It never touches the turret, flywheel or trigger -
- * shooting stays with the driver. It does NOT consider where the route ends (CONSIDER_END_POSITION is off): it
- * just collects as fast as possible.
+ * Collect controller only: it keeps a map of the field positions of the balls (a ball that leaves the picture is still
+ * remembered for MEMORY_S), plans the fastest route that sweeps them into the intake, follows it with the Nexus Follower
+ * and holds the intake on. It sees nothing itself: balls arrive from the fastvision pipeline through
+ * {@link #enableExternal} / {@link #feedExternal}. It never touches the turret, flywheel or trigger - shooting stays with
+ * the driver. It does NOT consider where the route ends (CONSIDER_END_POSITION is off): it just collects as fast as possible.
  *
  * Use it from an OpMode:
- *   initEX():  vision.enable();                       // opens the camera (lazy: other OpModes never open it)
- *   loopEX():  vision.startCollect() / stopCollect();  // a button
- *              if (vision.isCollecting()) { driveBase.drivePowers(vision.getDrivePower()); intake on }
+ *   init:  vision.enableExternal(paramEdit, viewTest);
+ *   loop:  vision.feedExternal(...) every frame; vision.startCollect() / stopCollect();
+ *          if (vision.isCollecting()) { driveBase.drivePowers(vision.getDrivePower()); intake on }
  *
  * ALL TUNABLES ARE THE PUBLIC STATIC FIELDS BELOW (FTC Dashboard > Configuration > VisionSubsystem).
- * Use the "Vision Tuner" OpMode to set them against live camera data, press B there to save them to
- * /sdcard/FIRST/vision_tune.properties (loaded again on every start while USE_TUNED_FILE is true).
  *
  * Units: cm, degrees, seconds. Robot frame: x forward, y LEFT. Odometry frame = whatever odometry reports.
  */
@@ -53,55 +42,12 @@ import dev.weaponboy.nexus_command_base.Subsystem.SubSystem;
 public class VisionSubsystem extends SubSystem {
 
     // =====================================================================================================
-    // 1. CAMERA  -  where it is and what it sees.  Measure these; they decide every distance it reports.
+    // 1. BALLS  -  what the external detections are measured against.
     // =====================================================================================================
-    public static String CAMERA_NAME = "Webcam 1";
-    /**
-     * Horizontal field of view across the WHOLE captured image, degrees. ELP-USB100W07M-MHV120 is quoted FOV(H) 120 /
-     * FOV(D) 150 - that pair only fits a 4:3 picture with an EQUIDISTANT lens (150 = 1.25 x 120), so leave
-     * LENS_RECT_MIX at 0. If the camera is run in a 16:9 mode (1280x720) the horizontal FOV may differ: use the
-     * Vision Tuner's calibration (see VisionTuner) instead of trusting the number.
-     */
-    public static double CAM_HFOV_DEG = 120;
-    /**
-     * Lens shape: 0 = equidistant (angle proportional to pixel radius; the ELP wide-angle lens), 1 = plain pinhole
-     * (rectilinear). In between blends them. WRONG VALUE = wrong ball size = one ball split into several detections.
-     */
-    public static double LENS_RECT_MIX = 0.0;
-    /**
-     * Camera position from the chassis CENTRE: forward, left (+), up. cm. The camera is on the BACK, so forward is
-     * negative. -20 is a placeholder: measure your mount.
-     */
-    public static double CAM_FORWARD_CM = -20;
-    public static double CAM_LEFT_CM = 0;
-    public static double CAM_HEIGHT_CM = 22;
-    /** Tilt below horizontal, degrees. */
-    public static double CAM_PITCH_DOWN_DEG = 50;
-    /** Camera yaw, + = turned left, degrees. 180 = camera faces the back of the robot. */
-    public static double CAM_YAW_DEG = 180;
-    /** Capture size sent by the camera, and the (smaller) size the detector works at. */
-    public static int CAPTURE_WIDTH = 640, CAPTURE_HEIGHT = 480;
-    public static int WORK_WIDTH = 320;
-    /** 0 = same aspect as the capture (never squash the picture: pixels must stay square). */
-    public static int WORK_HEIGHT = 0;
-    /** Manual exposure (ms) and gain; keep exposure short so moving balls do not smear. */
-    public static double EXPOSURE_MS = 10;
-    public static double GAIN = 5;
-    /** Delay from exposure to the result arriving, s. Used when the SDK capture time is not trusted. */
+    /** Clock-mismatch fallback: delay from exposure to the result arriving, s. */
     public static double CAM_LATENCY_S = 0.08;
-    public static boolean USE_CAPTURE_TIME = true;
     /** Ball radius, cm (POLLEN is 2.8 in across). */
     public static double BALL_RADIUS_CM = 3.556;
-
-    // =====================================================================================================
-    // 2. COLOUR  -  HSV window for the ball (OpenCV scale: H 0-179, S/V 0-255).  Vision Tuner: press A
-    //    with a ball in the centre of the picture to fill these in automatically.
-    // =====================================================================================================
-    public static double H_LOW = 14, H_HIGH = 30;
-    public static double S_LOW = 145, S_HIGH = 255;
-    public static double V_LOW = 115, V_HIGH = 255;
-    /** Margins the auto-sample adds around the sampled ball colour. */
-    public static double AUTO_H_MARGIN = 12, AUTO_S_MARGIN = 70, AUTO_V_MARGIN = 90;
 
     // =====================================================================================================
     // 3. INTAKE  -  where the intake is relative to the chassis centre, and how picky to be.
@@ -172,26 +118,8 @@ public class VisionSubsystem extends SubSystem {
     public static int LATERAL_SIGN = -1;
 
     // =====================================================================================================
-    // 6. DISPLAY  -  what the Dashboard camera stream shows (also X on gamepad1 in the Vision Tuner).
+    // 7. ADVANCED  -  tracker / planner.  Leave alone unless there is a reason.
     // =====================================================================================================
-    /** 0 = camera + circled balls, 1 = yellow MASK, 2 = camera through the mask, 3 = camera | mask side by side. */
-    public static int VIEW = 0;
-    /** Draw red reference circles of the ball size the camera model expects (put a real ball on one to compare). */
-    public static boolean SHOW_EXPECTED_SIZE = false;
-    /** Half-size (px of the processed image) of the centre colour-sampling box. */
-    public static int CENTER_BOX_PX = 6;
-
-    // =====================================================================================================
-    // 7. ADVANCED  -  detector / tracker.  Leave alone unless the Vision Tuner shows a reason.
-    // =====================================================================================================
-    /**
-     * Impossible-overlap filter: two balls cannot overlap, so detections whose centres are closer than
-     * DET_SEP_FRAC x 2R on the floor (or DET_IMG_SEP_FRAC x (r1+r2) in the image) cannot both be real - the one that
-     * explains less of the mask on its own is dropped. This removes false balls between touching balls.
-     */
-    public static double DET_SEP_FRAC = 0.80, DET_IMG_SEP_FRAC = 0.55, DET_DUP_FRAC = 0.35, DET_UNIQUE_MIN = 0.04;
-    public static double DET_SCORE_MIN = 0.30, DET_NEW_MIN = 0.18, DET_FLOOR_PENALTY = 1.0;
-    public static double DET_HOLE_CLOSE_FRAC = 0.30;
     public static double MAX_USE_RANGE_CM = 130;
     public static int CONFIRM_HITS = 2;
     public static double ASSOCIATION_GATE_CM = 5;
@@ -207,7 +135,6 @@ public class VisionSubsystem extends SubSystem {
      */
     public static double PATH_HEADING_LOOKAHEAD_CM = 60;
     public static int PLAN_CANDIDATES = 8;
-    public static boolean USE_TUNED_FILE = true;
     public static boolean SEND_DASHBOARD = true;
 
     // =====================================================================================================
@@ -215,18 +142,12 @@ public class VisionSubsystem extends SubSystem {
     // =====================================================================================================
     public enum State { IDLE, COLLECTING, DONE }
 
-    public static final String TUNE_FILE = "/sdcard/FIRST/vision_tune.properties";
-
     private final OpModeEX op;
-    private BallVisionProcessor processor;
-    private VisionPortal portal;
-    private boolean enabled = false, controlsApplied = false;
+    private boolean enabled = false;
 
     private VisionParams params = new VisionParams();
-    private BallCamera camera;
     private BallMap map;
     private CollectPlanner planner;
-    private double geometryKey = Double.NaN;
 
     private State state = State.IDLE;
     public String doneReason = "";
@@ -235,16 +156,23 @@ public class VisionSubsystem extends SubSystem {
     private double planStartS, lastPlanS, noTargetS, collectStartS, stallS;
     private int ballsTaken;
     private final int[] leg = {1};
-    private long lastSeq = -1;
     private double lastTickS = 0, tickDt = 0.02;
     private RobotPower drivePower = null;
     private final java.util.Map<Integer, Double> blacklist = new java.util.HashMap<>();
     private final List<double[]> startBalls = new ArrayList<>();   // {x, y} of the balls seen at the start
     private boolean startLatched;
     private int collectTarget;
-    private BallVisionProcessor.Result lastResult;
     private double lastDashboardS;
     public double fps, procMs;
+
+    // ---- external detections (the fastvision pipeline) ----
+    private boolean external;
+    private List<double[]> extPts;
+    private double extExposeS;
+    private boolean extNew;
+    private java.util.function.Consumer<VisionParams> paramEdit;
+    private BallMap.ViewTest viewTest;
+    public double extFps, extProcMs;
 
     public final LambdaCommand update = new LambdaCommand(() -> {}, this::tick, () -> false);
 
@@ -255,7 +183,6 @@ public class VisionSubsystem extends SubSystem {
 
     @Override
     public void init() {
-        if (USE_TUNED_FILE) VisionTuneFile.load();
     }
 
     @Override
@@ -264,72 +191,45 @@ public class VisionSubsystem extends SubSystem {
     }
 
     // ---- lifecycle -------------------------------------------------------------------------------------
-    /** Open the camera. Safe to call twice. Does nothing if the camera cannot be opened (state stays IDLE). */
-    public void enable() {
-        if (enabled) return;
-        try {
-            processor = new BallVisionProcessor();
-            portal = buildPortal(op.hardwareMap, processor);
-            if (SEND_DASHBOARD) FtcDashboard.getInstance().startCameraStream(processor, 15);
-            enabled = true;
-        } catch (Exception e) {
-            op.telemetry.addData("VISION", "camera failed: " + e.getMessage());
-            enabled = false;
-        }
-    }
+    /** Without an external feed there is nothing to collect from: this only reports whether {@link #enableExternal} was called. */
+    public void enable() { }
 
+    /** Stops a running collect and switches the controller off until {@link #enableExternal} is called again. */
     public void disable() {
         stopCollect();
-        if (!enabled) return;
-        try {
-            if (SEND_DASHBOARD) FtcDashboard.getInstance().stopCameraStream();
-        } catch (Exception ignored) { }
-        if (portal != null) portal.close();
-        portal = null;
         enabled = false;
-        controlsApplied = false;
+        external = false;
     }
 
     public boolean isEnabled() { return enabled; }
 
-    /** Shared by the Vision Tuner OpMode. */
-    public static VisionPortal buildPortal(HardwareMap hw, BallVisionProcessor proc) {
-        return new VisionPortal.Builder()
-                .setCamera(hw.get(WebcamName.class, CAMERA_NAME))
-                .setCameraResolution(new Size(CAPTURE_WIDTH, CAPTURE_HEIGHT))
-                .setStreamFormat(VisionPortal.StreamFormat.MJPEG)
-                .addProcessor(proc)
-                .build();
+    /**
+     * Use the map, planner and follower with detections from the fastvision pipeline. Feed balls every frame with {@link #feedExternal}. paramEdit changes the plain-data parameters (e.g. the intake
+     * end, the field centre) after the tunables above were copied in; viewTest says whether a floor point is inside the external camera's view.
+     */
+    public void enableExternal(java.util.function.Consumer<VisionParams> paramEdit, BallMap.ViewTest viewTest) {
+        this.paramEdit = paramEdit;
+        this.viewTest = viewTest;
+        external = true;
+        enabled = true;
+        rebuildIfGeometryChanged();
     }
 
-    /** Applies manual exposure / gain once the stream is running. Shared by the Vision Tuner. */
-    public static boolean applyCameraControls(VisionPortal portal) {
-        if (portal == null || portal.getCameraState() != VisionPortal.CameraState.STREAMING) return false;
-        try {
-            ExposureControl ex = portal.getCameraControl(ExposureControl.class);
-            if (ex.getMode() != ExposureControl.Mode.Manual) ex.setMode(ExposureControl.Mode.Manual);
-            ex.setExposure((long) EXPOSURE_MS, TimeUnit.MILLISECONDS);
-            GainControl g = portal.getCameraControl(GainControl.class);
-            g.setGain((int) GAIN);
-            return true;
-        } catch (Exception e) {
-            return false;
-        }
+    /** One frame of balls: field points {x cm, y cm, range from the camera cm} in the odometry frame, exposed at tExposeS (System.nanoTime() s). */
+    public synchronized void feedExternal(double tExposeS, List<double[]> pts, double fps, double procMs) {
+        extPts = pts;
+        extExposeS = tExposeS;
+        extNew = true;
+        extFps = fps;
+        extProcMs = procMs;
     }
 
     /** Copy every tunable above into a plain-data params object (called every loop, so Dashboard edits apply live). */
     public static VisionParams buildParams() {
         VisionParams v = new VisionParams();
-        v.workWidth = WORK_WIDTH;
-        v.workHeight = WORK_HEIGHT > 0 ? WORK_HEIGHT
-                : Math.max(2, (int) Math.round((double) WORK_WIDTH * CAPTURE_HEIGHT / Math.max(CAPTURE_WIDTH, 1)));
-        v.hfovDeg = CAM_HFOV_DEG; v.lensRectMix = Math.max(0, Math.min(1, LENS_RECT_MIX));
-        v.camForwardCm = CAM_FORWARD_CM; v.camLeftCm = CAM_LEFT_CM; v.camHeightCm = CAM_HEIGHT_CM;
-        v.camPitchDownDeg = CAM_PITCH_DOWN_DEG; v.camYawDeg = CAM_YAW_DEG; v.ballRadiusCm = BALL_RADIUS_CM;
-        v.lateralSign = LATERAL_SIGN >= 0 ? 1 : -1;
-        v.scoreMin = DET_SCORE_MIN; v.newMin = DET_NEW_MIN; v.floorPenalty = DET_FLOOR_PENALTY; v.sepFrac = DET_SEP_FRAC;
-        v.imgSepFrac = DET_IMG_SEP_FRAC; v.dupFrac = DET_DUP_FRAC; v.uniqueMin = DET_UNIQUE_MIN;
-        v.holeFrac = DET_HOLE_CLOSE_FRAC; v.maxDetRangeCm = MAX_USE_RANGE_CM;
+                v.lateralSign = LATERAL_SIGN >= 0 ? 1 : -1;
+        v.ballRadiusCm = BALL_RADIUS_CM;
+        v.maxDetRangeCm = MAX_USE_RANGE_CM;
         v.confirmHits = CONFIRM_HITS; v.gateCm = ASSOCIATION_GATE_CM; v.memoryS = MEMORY_S;
         v.intakeForwardCm = INTAKE_FORWARD_CM; v.intakeWidthCm = INTAKE_WIDTH_CM;
         v.intakeSideTolCm = INTAKE_SIDE_TOLERANCE_CM; v.intakeOffsetCm = INTAKE_OFFSET_CM;
@@ -357,11 +257,8 @@ public class VisionSubsystem extends SubSystem {
 
     public BallMap map() { return map; }
 
-    public BallVisionProcessor processor() { return processor; }
-
     public void startCollect() {
-        if (!enabled) enable();
-        if (!enabled || camera == null) return;
+        if (!enabled) return;
         state = State.COLLECTING;
         doneReason = "";
         plan = null;
@@ -389,37 +286,18 @@ public class VisionSubsystem extends SubSystem {
         return new double[]{op.odometry.X(), op.odometry.Y(), op.odometry.Heading()};
     }
 
-    /** Changes whenever anything that needs the camera / detector tables rebuilt changes. Shared with the Vision Tuner. */
-    public static double geometryKey(VisionParams v) {
-        return java.util.Arrays.hashCode(new double[]{v.workWidth, v.workHeight, v.hfovDeg, v.lensRectMix, v.camForwardCm,
-                v.camLeftCm, v.camHeightCm, v.camPitchDownDeg, v.camYawDeg, v.ballRadiusCm, v.lateralSign, v.scoreMin,
-                v.newMin, v.floorPenalty, v.sepFrac, v.imgSepFrac, v.dupFrac, v.uniqueMin, v.holeFrac, v.maxDetRangeCm,
-                v.radiusScale, v.minRadiusPx});
-    }
-
     private void rebuildIfGeometryChanged() {
         VisionParams v = buildParams();
-        double key = geometryKey(v);
+        if (paramEdit != null) paramEdit.accept(v);
         params = v;
-        if (camera == null || key != geometryKey) {
-            geometryKey = key;
-            camera = new BallCamera(v);
-            ClusterDetector det = new ClusterDetector(camera);
-            BallMap old = map;
-            map = new BallMap(camera);
-            if (old != null) { /* tracks are re-found within a frame or two */ }
-            planner = new CollectPlanner(v);
-            if (processor != null) processor.configure(camera, det, v);
-        } else {
-            planner = new CollectPlanner(v);
-            map.setParams(v);
-            if (processor != null) processor.setParams(v);
-        }
+        planner = new CollectPlanner(v);
+        if (map == null) map = new BallMap(v);
+        else map.setParams(v);
+        map.viewTest = viewTest;
     }
 
     private void tick() {
         if (!enabled) return;
-        if (!controlsApplied) controlsApplied = applyCameraControls(portal);
         rebuildIfGeometryChanged();
         double now = nowS();
         double dt = lastTickS == 0 ? 0.02 : Math.min(now - lastTickS, 0.1);
@@ -428,15 +306,22 @@ public class VisionSubsystem extends SubSystem {
         double[] pose = pose();
         map.pushPose(now, pose[0], pose[1], pose[2]);
 
-        BallVisionProcessor.Result r = processor.latest();
-        if (r != null && r.seq != lastSeq) {
-            lastSeq = r.seq;
-            lastResult = r;
-            double expose = USE_CAPTURE_TIME ? r.captureS : r.receivedS - CAM_LATENCY_S;
-            if (Math.abs(expose - now) > 1.0) expose = r.receivedS - CAM_LATENCY_S;   // clock mismatch guard
-            map.update(expose, r.detections, now);
-            fps = r.fps;
-            procMs = r.procMs;
+        if (external) {
+            List<double[]> pts = null;
+            double expose = 0;
+            synchronized (this) {
+                if (extNew) {
+                    extNew = false;
+                    pts = extPts;
+                    expose = extExposeS;
+                }
+            }
+            if (pts != null) {
+                if (Math.abs(expose - now) > 1.0) expose = now - CAM_LATENCY_S;      // clock mismatch guard
+                map.updateField(expose, pts, now);
+                fps = extFps;
+                procMs = extProcMs;
+            }
         }
         map.pruneAge(now);
         consumeTracksInMouth(pose);
@@ -459,7 +344,7 @@ public class VisionSubsystem extends SubSystem {
         double dir = Math.signum(params.intakeForwardCm);      // +1 front intake, -1 back intake
         double reach = Math.abs(params.intakeForwardCm) * 0.55;
         for (BallMap.Track t : map.all()) {
-            double[] rel = camera.fieldToRobot(t.x, t.y, pose);
+            double[] rel = BallMap.fieldToRobot(t.x, t.y, pose, params.lateralSign);
             double along = rel[0] * dir;
             if (along > 6 && along < reach && Math.abs(rel[1] - params.intakeOffsetCm) < params.intakeSideTolCm + 5) {
                 map.remove(t.id);
@@ -551,7 +436,7 @@ public class VisionSubsystem extends SubSystem {
         noTargetS = 0;
         double target = CollectPlanner.headingTarget(plan, pose[0], pose[1], leg);
         // Back intake: the robot reverses into the balls, so its back has to lead.
-        if (INTAKE_FORWARD_CM < 0) target += BACK_INTAKE_HEADING_OFFSET;
+        if (params.intakeForwardCm < 0) target += params.backHeadingOffsetDeg;
         // with PATH_HEADING_LOOKAHEAD_CM > 0 the follower takes the heading from the path itself (target unused)
         drivePower = follow.followPathAuto(target, pose[2], pose[0], pose[1], vx, vy, op.odometry.getHeadingVelocityDeg());
         double[] end = plan.end();
@@ -584,7 +469,7 @@ public class VisionSubsystem extends SubSystem {
         follow.usePathHeadings(pathHeadings);
         if (pathHeadings) {
             follow.setHeadingLookAheadDistance((int) Math.round(PATH_HEADING_LOOKAHEAD_CM / 0.25));   // path points are 0.25 cm
-            follow.setHeadingOffset(INTAKE_FORWARD_CM < 0 ? BACK_INTAKE_HEADING_OFFSET : 0);
+            follow.setHeadingOffset(params.intakeForwardCm < 0 ? params.backHeadingOffsetDeg : 0);
         }
         follow.setPath(paths.returnPath("vision"));
         plan = best;
@@ -597,15 +482,9 @@ public class VisionSubsystem extends SubSystem {
     public void addTelemetry(Telemetry t) {
         t.addLine("=== VISION COLLECT ===");
         t.addData("state", state + (doneReason.isEmpty() ? "" : " (" + doneReason + ")"));
-        if (!enabled) { t.addData("camera", "not enabled"); return; }
-        t.addData("camera", portal == null ? "-" : portal.getCameraState());
+        if (!enabled) { t.addData("feed", "not enabled"); return; }
         t.addData("fps / detect ms", "%.1f / %.1f", fps, procMs);
-        if (lastResult != null && !lastResult.detections.isEmpty()) {
-            ClusterDetector.Detection n = lastResult.detections.get(0);
-            for (ClusterDetector.Detection d : lastResult.detections) if (d.rangeCm() < n.rangeCm()) n = d;
-            t.addData("nearest ball", "%.0f cm fwd, %.0f cm left (range %.0f, bearing %.0f deg)", n.xr, n.yr, n.rangeCm(), n.bearingDeg());
-        }
-        t.addData("seen / tracked", "%d / %d", lastResult == null ? 0 : lastResult.detections.size(), map == null ? 0 : map.size());
+        t.addData("tracked", "%d", map == null ? 0 : map.size());
         t.addData("balls taken", "%d / %d%s", ballsTaken, collectTarget, startLatched ? " (balls seen at start)" : "");
         if (plan != null) t.addData("plan", "%d balls, %.2f s, %d legs", plan.nExpected, plan.tEst, plan.bezier.length);
     }
@@ -619,11 +498,11 @@ public class VisionSubsystem extends SubSystem {
             double[] xs = new double[4], ys = new double[4];
             double[][] corner = {{hx, hw}, {hx, -hw}, {-hx, -hw}, {-hx, hw}};
             for (int i = 0; i < 4; i++) {
-                double[] f = camera.robotToField(corner[i][0], corner[i][1], pose);
+                double[] f = BallMap.robotToField(corner[i][0], corner[i][1], pose, params.lateralSign);
                 xs[i] = f[0]; ys[i] = f[1];
             }
             c.strokePolygon(xs, ys);
-            double[] g = camera.robotToField(params.intakeForwardCm, params.intakeOffsetCm, pose);
+            double[] g = BallMap.robotToField(params.intakeForwardCm, params.intakeOffsetCm, pose, params.lateralSign);
             c.setStroke("#43a047").strokeCircle(g[0], g[1], 4);
             c.setStroke("#ffb300");
             for (BallMap.Track t : map.all()) c.strokeCircle(t.x, t.y, params.ballRadiusCm);

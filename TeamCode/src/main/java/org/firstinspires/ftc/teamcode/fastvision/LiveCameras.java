@@ -138,7 +138,7 @@ final class LiveCameras {
 
         @Override
         public Object processFrame(Mat frame, long captureTimeNanos) {
-            runner.submit(cam, frame, captureTimeNanos * 1e-9);
+            runner.submit(cam, frame, captureTimeNanos * 1e-9, true);   // the SDK's capture time is on the System.nanoTime() clock
             return null;
         }
 

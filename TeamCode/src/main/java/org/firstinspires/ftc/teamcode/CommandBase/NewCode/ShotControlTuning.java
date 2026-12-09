@@ -132,6 +132,8 @@ public class ShotControlTuning {
     // ==========================================================================================================================
     // Turret aim trim (not a model value): hold gamepad2 LEFT TRIGGER + D-pad LEFT / RIGHT.
     public static double turretTrimDeg = 0.0;
+    // Hood trim (deg) added to the solved hood angle (Competition TeleOp: D-pad left / right, 0.25 deg steps). Saved with START.
+    public static double hoodTrimDeg = 0.0;
 
     // Hood: travel -0.5 .. 24.2 deg (the stops from the two-motor CAD interference sweep) -> servo. 48/40 gears: 1.2 servo deg per hood deg.
     public static double hoodMinDeg = -0.5;
