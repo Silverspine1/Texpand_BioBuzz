@@ -143,7 +143,7 @@ import dev.weaponboy.nexus_command_base.Subsystem.SubSystem;
               followedState = FollowedIntakeState.transfering;
           }
           if (Flower){
-              FServo.setPosition(160);
+              FServo.setPosition(140);
           }else{
               FServo.setPosition(0);
           }
