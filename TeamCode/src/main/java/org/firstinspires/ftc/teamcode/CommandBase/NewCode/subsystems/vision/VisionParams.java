@@ -35,6 +35,9 @@ public final class VisionParams {
     public double confirmCloseCm = 36, viewMarginPx = 10, minViewRangeCm = 15, maxViewRangeCm = 140;
     public double measSigma0Cm = 1.3, measSigmaPerCm = 0.018, poseSigmaCm = 0.6, calibK = 0.0005;
     public double maxDetRangeCm = 130, fieldHalfXCm = 179.5, fieldHalfYCm = 179.5, outsideRejectCm = 15;
+    /** Centre of the field in the odometry frame, cm. The team frame has its origin in a corner, so the centre is half the field width
+     *  (359 cm) from it; fieldHalfXCm / fieldHalfYCm are measured from here (0 would be a centre-origin frame). */
+    public double fieldCentreXCm = 179.5, fieldCentreYCm = 179.5;
 
     // ---- intake (relative to the chassis centre) ----
     public double intakeForwardCm = 38.1;     // where a ball starts being pulled in

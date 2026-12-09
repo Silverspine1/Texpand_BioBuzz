@@ -77,6 +77,10 @@ public class VisionTestTele extends LinearOpMode {
     private boolean hasOdo, hasDrive;
     private String hardwareNote = "";
 
+    // odometry history (team frame) and the timestamped tag reset: here only its gate is shown (Competition TeleOp applies it)
+    private final PoseHistory history = new PoseHistory();
+    private final VisionReset visionReset = new VisionReset(history);
+
     private String message = "";
     private int appliedFeed = -1, appliedCameras = -1, appliedCores = -1;
     private int appliedFlags = -1;
@@ -100,6 +104,10 @@ public class VisionTestTele extends LinearOpMode {
             waitForStart();
             return;
         }
+        runner.setPriorProvider(n -> {
+            double[] t = history.at(n);
+            return t == null ? null : TeamFrame.poseToRust(t[0], t[1], t[2]);
+        });
         live = new LiveCameras(runner);
         sim = new SimReplay(runner);
         loadOdoSaved();
@@ -193,16 +201,26 @@ public class VisionTestTele extends LinearOpMode {
         return VisionConfig.FEED == 1 || (VisionConfig.USE_ODOMETRY && hasOdo);
     }
 
-    /** The field that exists [x0, x1, y0, y1] inches. */
+    /** The field that exists [x0, x1, y0, y1] in the Rust frame (inches, centre origin: what the vision wants; shown to you in team cm). */
     private static double[] fieldBounds() {
-        if (!VisionConfig.PARTIAL_FIELD) return new double[]{-70.5, 70.5, -70.5, 70.5};
-        double w = Math.abs(VisionConfig.PARTIAL_WALL_X_IN);
-        return VisionConfig.PARTIAL_WALL_ON_NEGATIVE_X ? new double[]{-w, 70.5, -70.5, 70.5} : new double[]{-70.5, w, -70.5, 70.5};
+        return VisionRig.fieldBounds();   // the wall line is a team Y (cm); team Y runs along the Rust x axis
+    }
+
+    /** "field X 0..359 cm, Y 119..359 cm" for a Rust field rectangle. */
+    private static String fieldText(double[] fb) {
+        double[] lo = TeamFrame.pointToTeam(fb[0], fb[2]), hi = TeamFrame.pointToTeam(fb[1], fb[3]);
+        return String.format(Locale.US, "X %.0f..%.0f cm, Y %.0f..%.0f cm", Math.min(lo[0], hi[0]), Math.max(lo[0], hi[0]), Math.min(lo[1], hi[1]), Math.max(lo[1], hi[1]));
+    }
+
+    /** The start pose in the Rust frame {x in, y in, theta rad}. */
+    private static double[] startRust() {
+        return TeamFrame.poseToRust(VisionConfig.START_X_CM, VisionConfig.START_Y_CM, VisionConfig.START_HEADING_DEG);
     }
 
     private void resetPose() {
         odo.reset();
-        runner.resetLocalizer(VisionConfig.START_X_IN, VisionConfig.START_Y_IN, Math.toRadians(VisionConfig.START_HEADING_DEG));
+        double[] sp = startRust();
+        runner.resetLocalizer(sp[0], sp[1], sp[2]);
         if (VisionConfig.FEED == 1) sim.frame = 0;
     }
 
@@ -217,7 +235,8 @@ public class VisionTestTele extends LinearOpMode {
             }
             return new double[]{r.odX, r.odY, r.odTh};
         }
-        double h0 = Math.toRadians(VisionConfig.START_HEADING_DEG);
+        double[] sp = startRust();
+        double h0 = sp[2];
         if (hasOdo) {
             for (LynxModule hub : hubs) hub.clearBulkCache();
             // same signs as RustOdoTuner (LEFT_DIR etc.)
@@ -227,10 +246,12 @@ public class VisionTestTele extends LinearOpMode {
             odo.update(l, r, b, 0.1 / RustOdoTuner.TICKS_PER_MM, RustOdoTuner.TRACK_WIDTH_CM, RustOdoTuner.PERP_OFFSET_CM);
         }
         double xin = odo.x / 2.54, yin = odo.y / 2.54;
-        double fx = VisionConfig.START_X_IN + Math.cos(h0) * xin - Math.sin(h0) * yin;
-        double fy = VisionConfig.START_Y_IN + Math.sin(h0) * xin + Math.cos(h0) * yin;
+        double fx = sp[0] + Math.cos(h0) * xin - Math.sin(h0) * yin;
+        double fy = sp[1] + Math.sin(h0) * xin + Math.cos(h0) * yin;
         double[] p = {fx, fy, h0 + odo.h};
         runner.setOdometry(p[0], p[1], p[2]);
+        double[] tm = TeamFrame.poseToTeam(p[0], p[1], p[2]);
+        history.record(System.nanoTime(), tm[0], tm[1], tm[2]);
         return p;
     }
 
@@ -369,9 +390,9 @@ public class VisionTestTele extends LinearOpMode {
     private boolean showRobots() { return VisionConfig.MODE == 0 || VisionConfig.MODE == 2; }
     private boolean showTags() { return VisionConfig.MODE == 0 || VisionConfig.MODE == 3; }
 
-    /** "18.4 in FORWARD, 6.2 in LEFT" relative to the camera (forward = the way the camera looks along the floor). */
+    /** "47 cm FORWARD, 16 cm to the LEFT" relative to the camera (forward = the way the camera looks along the floor). Input in inches. */
     private static String rel(double fwd, double left) {
-        return String.format(Locale.US, "%.1f in %s, %.1f in %s", Math.abs(fwd), fwd >= 0 ? "FORWARD" : "BEHIND", Math.abs(left), left >= 0 ? "to the LEFT" : "to the RIGHT");
+        return String.format(Locale.US, "%.0f cm %s, %.0f cm %s", Math.abs(fwd) * 2.54, fwd >= 0 ? "FORWARD" : "BEHIND", Math.abs(left) * 2.54, left >= 0 ? "to the LEFT" : "to the RIGHT");
     }
 
     private void showTelemetry(double[] pose) {
@@ -379,7 +400,8 @@ public class VisionTestTele extends LinearOpMode {
         double[] fb = fieldBounds();
         telemetry.addLine(String.format(Locale.US, "VISION TEST   mode %s   cameras %s   %d core%s   feed %s   field %s",
                 MODES[VisionConfig.MODE], CAMS[VisionConfig.CAMERAS], VisionConfig.CORES, VisionConfig.CORES == 1 ? "" : "s",
-                VisionConfig.FEED == 0 ? "REAL" : "SIM", VisionConfig.PARTIAL_FIELD ? String.format(Locale.US, "PARTIAL x %.0f..%.0f", fb[0], fb[1]) : "FULL"));
+                VisionConfig.FEED == 0 ? "REAL" : "SIM", (VisionConfig.PARTIAL_FIELD ? "PARTIAL " : "FULL ") + fieldText(fb)));
+        telemetry.addLine("all positions: TEAM frame, cm, (0, 0) = the red audience-left corner, +X to the back wall, +Y toward blue, heading 0 = facing the back wall");
         telemetry.addLine(usePrior() ? "pose source: ODOMETRY, corrected by the AprilTags (TAG_MODE " + VisionConfig.TAG_MODE + ")"
                 : "pose source: APRILTAGS ONLY (no odometry): the tags are searched in the whole picture");
         if (!message.isEmpty()) telemetry.addLine(message);
@@ -406,8 +428,8 @@ public class VisionTestTele extends LinearOpMode {
                 telemetry.addData(CAM[cam] + " BALLS", "%d seen", r.nBalls);
                 for (int i = 0; i < Math.min(limit, r.nBalls); i++) {
                     double[] b = r.balls[i], rl = r.ballRel[i];
-                    telemetry.addLine(String.format(Locale.US, "   ball %d: %s of the camera   (%.0f in away)%s%s", i + 1, rel(rl[0], rl[1]), Math.hypot(rl[0], rl[1]),
-                            r.priorValid ? String.format(Locale.US, "   field (%.1f, %.1f)", b[4], b[5]) : "",
+                    telemetry.addLine(String.format(Locale.US, "   ball %d: %s of the camera   (%.0f cm away)%s%s", i + 1, rel(rl[0], rl[1]), Math.hypot(rl[0], rl[1]) * 2.54,
+                            r.priorValid ? "   field " + TeamFrame.pointText(b[4], b[5]) : "",
                             b[6] > 1 ? "   group of " + (int) b[6] : ""));
                 }
             }
@@ -416,9 +438,9 @@ public class VisionTestTele extends LinearOpMode {
                 for (int i = 0; i < Math.min(limit, r.nRobots); i++) {
                     double[] b = r.robots[i], rl = r.robotRel[i];
                     String al = b[5] > 0 ? "RED plate" : b[5] < 0 ? "BLUE plate" : "plate colour unknown";
-                    telemetry.addLine(String.format(Locale.US, "   robot %d: centre %s of the camera   (%.0f in away, %.0f in wide, %s)%s", i + 1,
-                            rel(rl[0], rl[1]), rl[2], b[4], al,
-                            r.priorValid ? String.format(Locale.US, "   field (%.1f, %.1f), heading %.0f deg", b[0], b[1], Math.toDegrees(b[2])) : ""));
+                    telemetry.addLine(String.format(Locale.US, "   robot %d: centre %s of the camera   (%.0f cm away, %.0f cm wide, %s)%s", i + 1,
+                            rel(rl[0], rl[1]), rl[2] * 2.54, b[4] * 2.54, al,
+                            r.priorValid ? "   field " + TeamFrame.poseText(b[0], b[1], b[2]) : ""));
                 }
                 if (!r.priorValid) telemetry.addLine("   (no field position yet: the pose is unknown until an AprilTag fix)");
             }
@@ -443,9 +465,11 @@ public class VisionTestTele extends LinearOpMode {
         }
         if (showTags() && any != null) {
             telemetry.addLine("=============== ROBOT POSITION ===============");
-            telemetry.addLine(String.format(Locale.US, "best estimate (field): x %.1f in, y %.1f in, heading %.0f deg   %s   tag fixes so far %.0f",
-                    any.estX, any.estY, Math.toDegrees(any.estTh), any.estValid ? "" : "(NOT VALID YET: no tag fix)", any.fixes));
-            if (usePrior()) telemetry.addLine(String.format(Locale.US, "odometry alone: x %.1f, y %.1f, heading %.0f deg", pose[0], pose[1], Math.toDegrees(pose[2])));
+            telemetry.addLine("best estimate (field): " + TeamFrame.poseText(any.estX, any.estY, any.estTh)
+                    + (any.estValid ? "" : "   (NOT VALID YET: no tag fix)") + String.format(Locale.US, "   tag fixes so far %.0f", any.fixes));
+            if (usePrior()) telemetry.addLine("odometry alone: " + TeamFrame.poseText(pose[0], pose[1], pose[2]));
+            telemetry.addLine("timestamped RESET (Competition TeleOp, left stick up): " + visionReset.gateText(any, System.nanoTime())
+                    + (any.frameFromCamera ? "" : "   [frame time estimated: no camera capture time]"));
         }
         if (VisionConfig.EXTRA_TELEMETRY) {
             telemetry.addLine(String.format(Locale.US, "workers busy %.0f %%   hint: D-pad up/down mode, left/right cores, bumpers cameras, A extra, B feed, X sample ball colour, Y reset pose, BACK save images",
@@ -459,12 +483,12 @@ public class VisionTestTele extends LinearOpMode {
         telemetry.addData(CAM[cam] + " APRILTAGS", "%d read   (%s;  %d blobs examined, %d looked like tags)", r.nTags, how, r.blobs, r.nCands);
         for (int i = 0; i < r.nTags; i++) {
             double[] t = r.tags[i], tp = r.tagPose[i];
-            String alone = tp[4] != 0 ? String.format(Locale.US, "alone it puts the robot at (%.1f, %.1f) heading %.0f deg, %.1f px off", tp[0], tp[1], Math.toDegrees(tp[2]), tp[3]) : "pose not computed";
+            String alone = tp[4] != 0 ? "alone it puts the robot at " + TeamFrame.poseText(tp[0], tp[1], tp[2]) + String.format(Locale.US, ", %.1f px off", tp[3]) : "pose not computed";
             telemetry.addLine(String.format(Locale.US, "   tag %d  (bit errors %d)  %s  -  %s", (int) t[0], (int) t[1], t[2] != 0 ? "USED" : "NOT used (disagrees with the others)", alone));
         }
         if (r.poseValid) {
-            telemetry.addLine(String.format(Locale.US, "   >> FIELD POSITION from these tags: x %.1f in, y %.1f in, heading %.1f deg   (%d tags, %.2f px rms)",
-                    r.poseX, r.poseY, Math.toDegrees(r.poseTh), r.poseTags, r.poseRmsPx));
+            telemetry.addLine("   >> FIELD POSITION from these tags: " + TeamFrame.poseText(r.poseX, r.poseY, r.poseTh)
+                    + String.format(Locale.US, "   (%d tags, %.2f px rms)", r.poseTags, r.poseRmsPx));
             telemetry.addLine("      HIVE state seen: red " + ((r.tippedBits & 1) != 0 ? "TIPPED" : "start") + ", blue " + ((r.tippedBits & 2) != 0 ? "TIPPED" : "start"));
         } else if (r.nTags > 0) {
             telemetry.addLine("   tags were read but they do not agree on a position (or only one tag: ambiguous)");
@@ -570,7 +594,7 @@ public class VisionTestTele extends LinearOpMode {
                 float x = ox + (float) b[0] * sc, y = (float) b[1] * sc;
                 c.drawCircle(x, y, (float) Math.max(3, b[2] * sc) + 2, p);
                 p.setStyle(Paint.Style.FILL);
-                c.drawText(String.format(Locale.US, "F%.0f %s%.0f", rl[0], rl[1] >= 0 ? "L" : "R", Math.abs(rl[1])), x + 8, y - 8, p);
+                c.drawText(String.format(Locale.US, "F%.0f %s%.0f cm", rl[0] * 2.54, rl[1] >= 0 ? "L" : "R", Math.abs(rl[1]) * 2.54), x + 8, y - 8, p);
                 p.setStyle(Paint.Style.STROKE);
             }
         }
@@ -586,7 +610,7 @@ public class VisionTestTele extends LinearOpMode {
                 double tx = b[7 + 8], ty = b[8 + 8];
                 if (!Double.isNaN(tx)) {
                     p.setStyle(Paint.Style.FILL);
-                    c.drawText(String.format(Locale.US, "robot F%.0f %s%.0f", rl[0], rl[1] >= 0 ? "L" : "R", Math.abs(rl[1])), ox + (float) tx * sc, (float) ty * sc - 6, p);
+                    c.drawText(String.format(Locale.US, "robot F%.0f %s%.0f cm", rl[0] * 2.54, rl[1] >= 0 ? "L" : "R", Math.abs(rl[1]) * 2.54), ox + (float) tx * sc, (float) ty * sc - 6, p);
                     p.setStyle(Paint.Style.STROKE);
                 }
             }
@@ -623,6 +647,8 @@ public class VisionTestTele extends LinearOpMode {
     }
 
     private void fieldView(com.acmerobotics.dashboard.canvas.Canvas f, double[] pose, boolean back, boolean front) {
+        // the picture is the Dashboard's own field canvas (inches, centre origin, drawn as seen from the audience: back wall up, blue to the
+        // right); every NUMBER we show is the team frame in cm. Shapes below are in the vision's internal frame.
         // the field that exists, the truss and the tag positions (start state)
         double[] fb = fieldBounds();
         f.setStroke("#888888");
@@ -704,16 +730,17 @@ public class VisionTestTele extends LinearOpMode {
         sb.append(String.format(Locale.US, "ball colour H %d-%d, S>=%d, V>=%d; robot floor tolerance %d\n", VisionConfig.BALL_H_LOW, VisionConfig.BALL_H_HIGH,
                 VisionConfig.BALL_S_MIN, VisionConfig.BALL_V_MIN, VisionConfig.ROBOT_FLOOR_TOLERANCE));
         double[] fb = fieldBounds();
-        sb.append(String.format(Locale.US, "field %s x %.1f..%.1f y %.1f..%.1f; pose source %s; odometry pose (%.1f, %.1f, %.0f deg)\n",
-                VisionConfig.PARTIAL_FIELD ? "PARTIAL" : "FULL", fb[0], fb[1], fb[2], fb[3], usePrior() ? "odometry+tags" : "tags only", pose[0], pose[1], Math.toDegrees(pose[2])));
+        sb.append("all positions: team frame, cm, (0, 0) = the red audience-left corner, +X to the back wall, +Y toward blue\n");
+        sb.append(String.format(Locale.US, "field %s %s; pose source %s; odometry pose %s\n",
+                VisionConfig.PARTIAL_FIELD ? "PARTIAL" : "FULL", fieldText(fb), usePrior() ? "odometry+tags" : "tags only", TeamFrame.poseText(pose[0], pose[1], pose[2])));
         if (r != null) {
             sb.append(String.format(Locale.US, "processing %.1f ms; pose prior valid %s\n", r.totalUs / 1000, r.priorValid));
-            for (int i = 0; i < r.nBalls; i++) sb.append(String.format(Locale.US, "ball %d: forward %.1f in, left %.1f in (field %.1f, %.1f)\n", i + 1, r.ballRel[i][0], r.ballRel[i][1], r.balls[i][4], r.balls[i][5]));
-            for (int i = 0; i < r.nRobots; i++) sb.append(String.format(Locale.US, "robot %d: forward %.1f in, left %.1f in, width %.0f in, plate %s\n", i + 1, r.robotRel[i][0], r.robotRel[i][1], r.robots[i][4], r.robots[i][5] > 0 ? "red" : r.robots[i][5] < 0 ? "blue" : "?"));
+            for (int i = 0; i < r.nBalls; i++) sb.append(String.format(Locale.US, "ball %d: forward %.0f cm, left %.0f cm (field %s)\n", i + 1, r.ballRel[i][0] * 2.54, r.ballRel[i][1] * 2.54, TeamFrame.pointText(r.balls[i][4], r.balls[i][5])));
+            for (int i = 0; i < r.nRobots; i++) sb.append(String.format(Locale.US, "robot %d: forward %.0f cm, left %.0f cm, width %.0f cm, plate %s\n", i + 1, r.robotRel[i][0] * 2.54, r.robotRel[i][1] * 2.54, r.robots[i][4] * 2.54, r.robots[i][5] > 0 ? "red" : r.robots[i][5] < 0 ? "blue" : "?"));
             sb.append(String.format(Locale.US, "tags: %d read (%s), %d blobs examined, %d candidates\n", r.nTags, r.tagMethod == 2 ? "searched" : r.tagMethod == 1 ? "predicted" : "none", r.blobs, r.nCands));
-            for (int i = 0; i < r.nTags; i++) sb.append(String.format(Locale.US, "  tag %d ham %d %s alone-pose (%.1f, %.1f, %.0f deg) %.1f px\n", (int) r.tags[i][0], (int) r.tags[i][1], r.tags[i][2] != 0 ? "used" : "not used",
-                    r.tagPose[i][0], r.tagPose[i][1], Math.toDegrees(r.tagPose[i][2]), r.tagPose[i][3]));
-            if (r.poseValid) sb.append(String.format(Locale.US, "robot field pose from tags: (%.1f, %.1f) heading %.1f deg, %d tags, %.2f px rms\n", r.poseX, r.poseY, Math.toDegrees(r.poseTh), r.poseTags, r.poseRmsPx));
+            for (int i = 0; i < r.nTags; i++) sb.append(String.format(Locale.US, "  tag %d ham %d %s alone-pose %s %.1f px\n", (int) r.tags[i][0], (int) r.tags[i][1], r.tags[i][2] != 0 ? "used" : "not used",
+                    TeamFrame.poseText(r.tagPose[i][0], r.tagPose[i][1], r.tagPose[i][2]), r.tagPose[i][3]));
+            if (r.poseValid) sb.append(String.format(Locale.US, "robot field pose from tags: %s, %d tags, %.2f px rms\n", TeamFrame.poseText(r.poseX, r.poseY, r.poseTh), r.poseTags, r.poseRmsPx));
         }
         return sb.toString();
     }

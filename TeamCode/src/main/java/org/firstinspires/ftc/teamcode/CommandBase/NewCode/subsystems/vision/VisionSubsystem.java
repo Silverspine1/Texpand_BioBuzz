@@ -246,6 +246,15 @@ public class VisionSubsystem extends SubSystem {
     private double lastDashboardS;
     public double fps, procMs;
 
+    // ---- external detections (the fastvision pipeline instead of this subsystem's own camera) ----
+    private boolean external;
+    private List<double[]> extPts;
+    private double extExposeS;
+    private boolean extNew;
+    private java.util.function.Consumer<VisionParams> paramEdit;
+    private BallMap.ViewTest viewTest;
+    public double extFps, extProcMs;
+
     public final LambdaCommand update = new LambdaCommand(() -> {}, this::tick, () -> false);
 
     public VisionSubsystem(OpModeEX opModeEX) {
@@ -291,6 +300,28 @@ public class VisionSubsystem extends SubSystem {
     }
 
     public boolean isEnabled() { return enabled; }
+
+    /**
+     * Use the map, planner and follower with detections from ANOTHER pipeline (fastvision) instead of this subsystem's own camera: no
+     * portal is opened. Feed balls every frame with {@link #feedExternal}. paramEdit changes the plain-data parameters (e.g. the intake
+     * end, the field centre) after the tunables above were copied in; viewTest says whether a floor point is inside the external camera's view.
+     */
+    public void enableExternal(java.util.function.Consumer<VisionParams> paramEdit, BallMap.ViewTest viewTest) {
+        this.paramEdit = paramEdit;
+        this.viewTest = viewTest;
+        external = true;
+        enabled = true;
+        rebuildIfGeometryChanged();
+    }
+
+    /** One frame of balls: field points {x cm, y cm, range from the camera cm} in the odometry frame, exposed at tExposeS (System.nanoTime() s). */
+    public synchronized void feedExternal(double tExposeS, List<double[]> pts, double fps, double procMs) {
+        extPts = pts;
+        extExposeS = tExposeS;
+        extNew = true;
+        extFps = fps;
+        extProcMs = procMs;
+    }
 
     /** Shared by the Vision Tuner OpMode. */
     public static VisionPortal buildPortal(HardwareMap hw, BallVisionProcessor proc) {
@@ -399,6 +430,7 @@ public class VisionSubsystem extends SubSystem {
 
     private void rebuildIfGeometryChanged() {
         VisionParams v = buildParams();
+        if (paramEdit != null) paramEdit.accept(v);
         double key = geometryKey(v);
         params = v;
         if (camera == null || key != geometryKey) {
@@ -415,11 +447,12 @@ public class VisionSubsystem extends SubSystem {
             map.setParams(v);
             if (processor != null) processor.setParams(v);
         }
+        map.viewTest = viewTest;
     }
 
     private void tick() {
         if (!enabled) return;
-        if (!controlsApplied) controlsApplied = applyCameraControls(portal);
+        if (!external && !controlsApplied) controlsApplied = applyCameraControls(portal);
         rebuildIfGeometryChanged();
         double now = nowS();
         double dt = lastTickS == 0 ? 0.02 : Math.min(now - lastTickS, 0.1);
@@ -428,7 +461,24 @@ public class VisionSubsystem extends SubSystem {
         double[] pose = pose();
         map.pushPose(now, pose[0], pose[1], pose[2]);
 
-        BallVisionProcessor.Result r = processor.latest();
+        if (external) {
+            List<double[]> pts = null;
+            double expose = 0;
+            synchronized (this) {
+                if (extNew) {
+                    extNew = false;
+                    pts = extPts;
+                    expose = extExposeS;
+                }
+            }
+            if (pts != null) {
+                if (Math.abs(expose - now) > 1.0) expose = now - CAM_LATENCY_S;      // clock mismatch guard
+                map.updateField(expose, pts, now);
+                fps = extFps;
+                procMs = extProcMs;
+            }
+        }
+        BallVisionProcessor.Result r = processor == null ? null : processor.latest();
         if (r != null && r.seq != lastSeq) {
             lastSeq = r.seq;
             lastResult = r;
@@ -551,7 +601,7 @@ public class VisionSubsystem extends SubSystem {
         noTargetS = 0;
         double target = CollectPlanner.headingTarget(plan, pose[0], pose[1], leg);
         // Back intake: the robot reverses into the balls, so its back has to lead.
-        if (INTAKE_FORWARD_CM < 0) target += BACK_INTAKE_HEADING_OFFSET;
+        if (params.intakeForwardCm < 0) target += params.backHeadingOffsetDeg;
         // with PATH_HEADING_LOOKAHEAD_CM > 0 the follower takes the heading from the path itself (target unused)
         drivePower = follow.followPathAuto(target, pose[2], pose[0], pose[1], vx, vy, op.odometry.getHeadingVelocityDeg());
         double[] end = plan.end();
@@ -584,7 +634,7 @@ public class VisionSubsystem extends SubSystem {
         follow.usePathHeadings(pathHeadings);
         if (pathHeadings) {
             follow.setHeadingLookAheadDistance((int) Math.round(PATH_HEADING_LOOKAHEAD_CM / 0.25));   // path points are 0.25 cm
-            follow.setHeadingOffset(INTAKE_FORWARD_CM < 0 ? BACK_INTAKE_HEADING_OFFSET : 0);
+            follow.setHeadingOffset(params.intakeForwardCm < 0 ? params.backHeadingOffsetDeg : 0);
         }
         follow.setPath(paths.returnPath("vision"));
         plan = best;
@@ -598,7 +648,7 @@ public class VisionSubsystem extends SubSystem {
         t.addLine("=== VISION COLLECT ===");
         t.addData("state", state + (doneReason.isEmpty() ? "" : " (" + doneReason + ")"));
         if (!enabled) { t.addData("camera", "not enabled"); return; }
-        t.addData("camera", portal == null ? "-" : portal.getCameraState());
+        t.addData("camera", external ? "external (fastvision)" : portal == null ? "-" : portal.getCameraState());
         t.addData("fps / detect ms", "%.1f / %.1f", fps, procMs);
         if (lastResult != null && !lastResult.detections.isEmpty()) {
             ClusterDetector.Detection n = lastResult.detections.get(0);

@@ -42,6 +42,13 @@ public final class BallMap {
     private final ArrayDeque<double[]> hist = new ArrayDeque<>();   // {t, x, y, heading}
     public int created, droppedUnseen, droppedMemory, droppedCaptured;
 
+    /** Replaces the built-in camera cone when the detections come from another camera (see {@link #updateField}). */
+    public interface ViewTest {
+        boolean inView(double x, double y, double[] pose);
+    }
+
+    public ViewTest viewTest;
+
     public BallMap(BallCamera cam) {
         this.cam = cam;
         this.p = cam.p;
@@ -88,6 +95,7 @@ public final class BallMap {
 
     /** Would a floor ball at field (x, y) be inside the image from {@code pose}? */
     public boolean inView(double x, double y, double[] pose) {
+        if (viewTest != null) return viewTest.inView(x, y, pose);
         double[] r = cam.fieldToRobot(x, y, pose);
         double[] cp = cam.cameraPos();
         double rng = Math.hypot(r[0] - cp[0], r[1] - cp[1]);
@@ -103,17 +111,43 @@ public final class BallMap {
         double[] pose = poseAt(tExposeS);
         if (pose == null) return;
         for (Track t : tracks.values()) t.seenNow = false;
-        double lx = p.fieldHalfXCm - p.ballRadiusCm, ly = p.fieldHalfYCm - p.ballRadiusCm;
         List<double[]> meas = new ArrayList<>();      // {x, y, var}
         double[] cp = cam.cameraPos();
         for (ClusterDetector.Detection d : dets) {
             double rng = Math.hypot(d.xr - cp[0], d.yr - cp[1]);
             if (rng > p.maxDetRangeCm) continue;
             double[] f = cam.robotToField(d.xr, d.yr, pose);
-            if (Math.abs(f[0]) > lx + p.outsideRejectCm || Math.abs(f[1]) > ly + p.outsideRejectCm) continue;   // beyond the wall: a ranging error
-            double s = measSigma(rng);
-            meas.add(new double[]{Math.max(-lx, Math.min(lx, f[0])), Math.max(-ly, Math.min(ly, f[1])), s * s});
+            addMeasurement(meas, f[0], f[1], rng);
         }
+        fold(meas, pose, tNowS);
+    }
+
+    /**
+     * Fold one frame in from detections that are already FIELD points (the fastvision pipeline: it measures the field position itself
+     * with the pose of the exposure). pts = {x cm, y cm, range from the camera cm} in the odometry frame; tExposeS = exposure time
+     * (System.nanoTime() seconds), used to look up the pose for the visibility test of the balls that were NOT seen.
+     */
+    public void updateField(double tExposeS, List<double[]> pts, double tNowS) {
+        double[] pose = poseAt(tExposeS);
+        if (pose == null) return;
+        for (Track t : tracks.values()) t.seenNow = false;
+        List<double[]> meas = new ArrayList<>();
+        for (double[] q : pts) {
+            if (q[2] > p.maxDetRangeCm) continue;
+            addMeasurement(meas, q[0], q[1], q[2]);
+        }
+        fold(meas, pose, tNowS);
+    }
+
+    private void addMeasurement(List<double[]> meas, double fx, double fy, double rng) {
+        double lx = p.fieldHalfXCm - p.ballRadiusCm, ly = p.fieldHalfYCm - p.ballRadiusCm;
+        double cx = fx - p.fieldCentreXCm, cy = fy - p.fieldCentreYCm;
+        if (Math.abs(cx) > lx + p.outsideRejectCm || Math.abs(cy) > ly + p.outsideRejectCm) return;   // beyond the wall: a ranging error
+        double s = measSigma(rng);
+        meas.add(new double[]{p.fieldCentreXCm + Math.max(-lx, Math.min(lx, cx)), p.fieldCentreYCm + Math.max(-ly, Math.min(ly, cy)), s * s});
+    }
+
+    private void fold(List<double[]> meas, double[] pose, double tNowS) {
         // greedy nearest association
         List<double[]> pairs = new ArrayList<>();     // {dist, meas index, track id}
         for (int j = 0; j < meas.size(); j++) {

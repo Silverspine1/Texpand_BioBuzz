@@ -34,8 +34,12 @@ public class VisionConfig {
      * START pose below.
      */
     public static boolean USE_ODOMETRY = true;
-    /** Robot start pose in field inches (origin = field centre, x toward the blue wall, y away from the audience). Only used with odometry. */
-    public static double START_X_IN = 40, START_Y_IN = -50, START_HEADING_DEG = 90;
+    /**
+     * Robot start pose in the TEAM frame: X, Y in cm from the red audience-left corner (+X toward the back wall, +Y toward blue), heading
+     * in degrees (0 = facing the back wall, growing toward +Y). Defaults = ShooterTuning.startXcm / startYcm / startHeadingDeg (the start
+     * pose of Shot Tuner and Test_tele). Only used with odometry.
+     */
+    public static double START_X_CM = 21, START_Y_CM = 342, START_HEADING_DEG = 0;
     /**
      * How the AprilTags are used: 0 = AUTO (predict them from the pose when it is known; search the whole picture when there is no
      * pose, no odometry, or the pose is lost), 1 = always search the whole picture (the robot localises from the tags alone, even
@@ -50,10 +54,22 @@ public class VisionConfig {
      * truss. false = the full 6 x 6 mat field. The robot detector uses this to know where the floor ends.
      */
     public static boolean PARTIAL_FIELD = true;
-    /** Partial field: the wall runs along the truss, WALL_X_IN from the field centre line. */
-    public static double PARTIAL_WALL_X_IN = 24;
-    /** Partial field: true = the wall is on the negative-x side of the truss (the field extends to positive x), false = mirrored. */
-    public static boolean PARTIAL_WALL_ON_NEGATIVE_X = true;
+    /** Partial field: the wall runs along the truss at this Y (cm, team frame; 118.5 = 24 in left of the field centre line). */
+    public static double PARTIAL_WALL_Y_CM = 118.5;
+    /** Partial field: true = the wall is on the LOW-Y side of the truss (the field extends toward higher Y = toward blue), false = mirrored. */
+    public static boolean PARTIAL_WALL_ON_LOW_Y = true;
+
+    // ---------------------------------------------------------------- timestamped pose reset (VisionReset)
+    /** Frames whose camera capture time is not known are treated as exposed this long before they arrived (ms). */
+    public static double FRAME_LATENCY_MS = 60;
+    /** A tag fix resets odometry only with at least this many tags agreeing, a joint fit under RESET_MAX_RMS_PX, ... */
+    public static int RESET_MIN_TAGS = 2;
+    public static double RESET_MAX_RMS_PX = 3.0;
+    /** ... a frame no older than this (ms), a robot that was slower than these at the moment of the exposure (blur), ... */
+    public static double RESET_MAX_AGE_MS = 500;
+    public static double RESET_MAX_SPEED_CMPS = 50, RESET_MAX_TURN_DPS = 45;
+    /** ... and a correction that does not move the robot more than this (cm). */
+    public static double RESET_MAX_JUMP_CM = 400;
 
     // ---------------------------------------------------------------- what is drawn / saved
     /** Draw what the robot detector decided on the camera image: PURPLE = not floor (robot), BLUE = HIVE (known), YELLOW = ball. */

@@ -55,12 +55,14 @@ public final class FastVisionRunner {
         double t;
         boolean active;
         long arrivedNs;
+        boolean real;   // t is the camera's capture time on the System.nanoTime() clock
     }
 
     private static final class Ctx {
         int cam;
         Mat mat;
         double t;
+        boolean real;
         long arrivedNs, startNs;
         boolean tagsPending, visionRan, tagsRan;
         int remaining;
@@ -92,6 +94,18 @@ public final class FastVisionRunner {
     private volatile boolean running;
     private int cores = 0;
     private int rr;
+
+    /** The odometry pose (Rust frame: x in, y in, theta rad) at a camera frame's exposure time (System.nanoTime), or null = use the latest. */
+    public interface PriorAt {
+        double[] at(long frameNanos);
+    }
+
+    private volatile PriorAt priorAt;
+
+    /** With a provider the vision gets the prior of the moment the frame was EXPOSED, not of the moment a worker picks it up. */
+    public void setPriorProvider(PriorAt p) {
+        priorAt = p;
+    }
 
     // settings read by the workers
     private volatile double ox, oy, oth;
@@ -245,8 +259,17 @@ public final class FastVisionRunner {
     }
 
     // ------------------------------------------------------------------ input
-    /** Called on the camera thread: copies the frame (RGBA or RGB, continuous or not) and keeps only the newest. */
+    /** Frame time unknown / simulated (see {@link #submit(int, Mat, double, boolean)}). */
     public void submit(int cam, Mat frame, double tSec) {
+        submit(cam, frame, tSec, false);
+    }
+
+    /**
+     * Called on the camera thread: copies the frame (RGBA or RGB, continuous or not) and keeps only the newest. realClock = tSec is the
+     * camera's capture time on the System.nanoTime() clock (VisionPortal's captureTimeNanos); false = no usable time, the frame is
+     * taken to have been exposed VisionConfig.FRAME_LATENCY_MS before it arrived.
+     */
+    public void submit(int cam, Mat frame, double tSec, boolean realClock) {
         CamStats st = stats[cam];
         if (frame.cols() != w || frame.rows() != h) {
             st.badSize++;
@@ -278,6 +301,7 @@ public final class FastVisionRunner {
             }
             s.pending = dst;
             s.t = tSec;
+            s.real = realClock;
             s.arrivedNs = System.nanoTime();
             lock.notifyAll();
         }
@@ -341,10 +365,21 @@ public final class FastVisionRunner {
                     x.mat = s.pending;
                     s.pending = null;
                     x.t = s.t;
+                    x.real = s.real;
                     x.arrivedNs = s.arrivedNs;
                     x.startNs = System.nanoTime();
                     x.remaining = (v ? 1 : 0) + (t ? 1 : 0);
-                    FastVision.begin(handle, c, ox, oy, oth, x.t);
+                    double[] pr = null;
+                    PriorAt pa = priorAt;
+                    if (pa != null) {
+                        try {
+                            pr = pa.at(frameNanosOf(x));
+                        } catch (RuntimeException ignored) {
+                            pr = null;
+                        }
+                    }
+                    if (pr != null) FastVision.begin(handle, c, pr[0], pr[1], pr[2], x.t);
+                    else FastVision.begin(handle, c, ox, oy, oth, x.t);
                     inFlight[c] = x;
                     if (v && t) {
                         x.tagsPending = true;
@@ -360,6 +395,16 @@ public final class FastVisionRunner {
             }
         }
         return null;
+    }
+
+    /** Exposure time of a frame on the System.nanoTime() clock: the camera's capture time, else arrival minus the latency guess. */
+    private static long frameNanosOf(Ctx x) {
+        if (x.real) {
+            long cap = Math.round(x.t * 1e9);
+            long age = System.nanoTime() - cap;
+            if (age > -50_000_000L && age < 5_000_000_000L) return cap;    // a sane capture time on our clock
+        }
+        return x.arrivedNs - Math.round(VisionConfig.FRAME_LATENCY_MS * 1e6);
     }
 
     private void workerLoop() {
@@ -411,6 +456,8 @@ public final class FastVisionRunner {
         }
         long now = System.nanoTime();
         int c = x.cam;
+        rv.frameNanos = frameNanosOf(x);
+        rv.frameFromCamera = x.real && Math.abs(rv.frameNanos - Math.round(x.t * 1e9)) < 1000;
         if (wantDisplay && now - lastDisplayNs[c] > 150_000_000L) {
             lastDisplayNs[c] = now;
             synchronized (display[c]) {
