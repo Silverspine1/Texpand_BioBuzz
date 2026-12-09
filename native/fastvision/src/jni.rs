@@ -44,7 +44,8 @@ pub unsafe extern "C" fn Java_org_firstinspires_ftc_teamcode_fastvision_FastVisi
 }
 
 /// Stage switches. flags: bit0 balls, bit1 robots, bit2 tags, bit3 benchmark (no tag back-off), bit4 NO field prior
-/// (nothing knows where the robot is: no wall pruning, no field filters, no tags).
+/// (nothing knows where the robot is: no wall pruning, no field filters, no tags), bit5 no odometry, bit6 goal (our HIVE
+/// rocker's angle from its colour outline, in the vision job; needs the pose prior).
 #[no_mangle]
 pub unsafe extern "C" fn Java_org_firstinspires_ftc_teamcode_fastvision_FastVision_configure(_e: Env, _c: Cls, handle: i64, flags: i32, hive_red_tipped: i32, hive_blue_tipped: i32) -> i32 {
     if handle == 0 {
@@ -59,6 +60,7 @@ pub unsafe extern "C" fn Java_org_firstinspires_ftc_teamcode_fastvision_FastVisi
             c.no_prior = flags & 16 != 0;
             c.no_odom = flags & 32 != 0;
             c.tag_no_backoff = flags & 8 != 0;
+            c.do_goal = flags & 64 != 0;
         });
         h.sys.set_tipped([hive_red_tipped != 0, hive_blue_tipped != 0]);
     }));
@@ -69,7 +71,10 @@ pub unsafe extern "C" fn Java_org_firstinspires_ftc_teamcode_fastvision_FastVisi
     }
 }
 
-/// Tunables. id 0 ball H low, 1 ball H high, 2 ball S min, 3 ball V min (OpenCV HSV scale), 4 robot floor tolerance (luma).
+/// Tunables. id 0 ball H low, 1 ball H high, 2 ball S min, 3 ball V min (OpenCV HSV scale), 4 robot floor tolerance (luma),
+/// 5 tag mode. Goal: 6 our alliance (0 red, 1 blue), 7 colour S min, 8 colour V min, 9 red H low (wraps: h >= low or h <= high),
+/// 10 red H high, 11 blue H low, 12 blue H high, 13 side threshold deg, 14 side frames, 15 rate rule deg/s,
+/// 16 rate rule frames (0 = off), 17 fit cost limit (x100), 18 minimum our-colour cells.
 #[no_mangle]
 pub unsafe extern "C" fn Java_org_firstinspires_ftc_teamcode_fastvision_FastVision_setParam(_e: Env, _c: Cls, handle: i64, id: i32, value: f64) -> i32 {
     if handle == 0 {
@@ -77,6 +82,13 @@ pub unsafe extern "C" fn Java_org_firstinspires_ftc_teamcode_fastvision_FastVisi
     }
     let h = &*(handle as *const Handle);
     let v = value.round() as i32;
+    match id {
+        13 => h.sys.configure_goal_filter(|f| f.side_deg = value.clamp(2.0, 28.0)),
+        14 => h.sys.configure_goal_filter(|f| f.side_frames = v.clamp(1, 10) as u32),
+        15 => h.sys.configure_goal_filter(|f| f.rate_dps = value.clamp(5.0, 500.0)),
+        16 => h.sys.configure_goal_filter(|f| f.rate_frames = v.clamp(0, 10) as u32),
+        _ => {}
+    }
     h.sys.configure(|c| match id {
         0 => c.ball_h_lo = v.clamp(0, 179),
         1 => c.ball_h_hi = v.clamp(0, 179),
@@ -87,9 +99,32 @@ pub unsafe extern "C" fn Java_org_firstinspires_ftc_teamcode_fastvision_FastVisi
             c.floor_tol_c = (v as f64 * 0.7).round() as i32;
         }
         5 => c.tag_mode = v.clamp(0, 2) as u8,
+        6 => c.goal.hive = v.clamp(0, 1) as usize,
+        7 => c.goal.s_min = v.clamp(0, 255),
+        8 => c.goal.v_min = v.clamp(0, 255),
+        9 => c.goal.red_h_lo = v.clamp(0, 179),
+        10 => c.goal.red_h_hi = v.clamp(0, 179),
+        11 => c.goal.blue_h_lo = v.clamp(0, 179),
+        12 => c.goal.blue_h_hi = v.clamp(0, 179),
+        17 => c.goal.max_cost = (value / 100.0).clamp(0.05, 1.0),
+        18 => c.goal.min_ours = v.clamp(1, 5000) as usize,
         _ => {}
     });
     0
+}
+
+/// Goal TIP filter: start of a match. side = the rocker's start side as the sign of its angle (red starts at -30 -> -1,
+/// blue at +30 -> +1; 0 = unknown); clears the TIP count.
+#[no_mangle]
+pub unsafe extern "C" fn Java_org_firstinspires_ftc_teamcode_fastvision_FastVision_goalReset(_e: Env, _c: Cls, handle: i64, side: i32) -> i32 {
+    if handle == 0 {
+        return -1;
+    }
+    let h = &*(handle as *const Handle);
+    match catch_unwind(AssertUnwindSafe(|| h.sys.reset_goal(side.signum() as i8))) {
+        Ok(_) => 0,
+        Err(_) => -99,
+    }
 }
 
 /// The field that exists, inches: x0 x1 y0 y1 (full field: -70.5 70.5 -70.5 70.5; a partial field has a wall along one side).

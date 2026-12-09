@@ -4,6 +4,7 @@
 #![allow(clippy::too_many_arguments, clippy::needless_range_loop)]
 
 pub mod geom;
+pub mod goal;
 pub mod jni;
 pub mod mountdata;
 pub mod pipeline;

@@ -41,6 +41,9 @@ pub struct Config {
     pub do_balls: bool,
     pub do_robots: bool,
     pub do_tags: bool,
+    /// our HIVE rocker's angle from its colour outline (goal.rs), in the vision job
+    pub do_goal: bool,
+    pub goal: crate::goal::GoalConfig,
 }
 
 impl Default for Config {
@@ -70,6 +73,8 @@ impl Default for Config {
             do_balls: true,
             do_robots: true,
             do_tags: true,
+            do_goal: false,
+            goal: crate::goal::GoalConfig::default(),
         }
     }
 }
@@ -153,6 +158,8 @@ pub struct FrameResult {
     pub tags: Vec<crate::tags::TagDet>,
     pub pose: Option<crate::tags::PoseEst>,
     pub timing: Timing,
+    /// goal (our HIVE rocker) measurement of this frame and the TIP filter after it (vision job, `do_goal`)
+    pub goal: crate::goal::GoalOut,
 }
 
 const NB: usize = 6;

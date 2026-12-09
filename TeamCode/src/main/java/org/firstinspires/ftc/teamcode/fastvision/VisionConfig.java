@@ -19,6 +19,11 @@ public class VisionConfig {
     public static int CAMERAS = 0;
     /** Show the per-stage timing, cells read, dropped frames, camera state. */
     public static boolean EXTRA_TELEMETRY = false;
+    /**
+     * Also measure our HIVE rocker's angle from its colour outline (goal sensor, as the AUTO uses it): telemetry per camera, outline
+     * drawn in cyan. Needs the pose (USE_ODOMETRY). GOAL_BLUE = the blue rocker is ours (false = red).
+     */
+    public static boolean GOAL = false, GOAL_BLUE = false;
     /** 0 = the real cameras, 1 = the simulated feed replay (frames pushed to /sdcard/FIRST/vision/, no cameras needed). */
     public static int FEED = 0;
 

@@ -248,6 +248,8 @@ public class ShotTuner extends OpModeEX {
         s.note = f("rpmScale=%.3f angleOffsetDeg=%.2f goalcell=%s%s velComp=%.2f accelComp=%.2f", ShotControlTuning.rpmScale,
                 ShotControlTuning.angleOffsetDeg, r.goalFarCell ? "far" : "audience", ShotControlTuning.goalSideAuto ? "(auto)" : "(fixed)",
                 ShotControlTuning.velocityCompScale, ShotControlTuning.accelCompScale);
+        s.note += tuning ? f(" TUNING captured=%.1fin hood=%.3f rpm=%.0f servo=%.4f", tuneRange, tuneHood, tuneRpm, shooterController.hoodServoPos)
+                : f(" notTuning hoodServo=%.4f", shooterController.hoodServoPos);
         s.protect = ShotControlTuning.gateProtect;
         s.estRelDeg = r.gateEstRelDeg;
         s.hoodCmd = r.hoodDeg;
