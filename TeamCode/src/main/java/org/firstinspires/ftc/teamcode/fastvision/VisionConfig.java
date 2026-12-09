@@ -64,7 +64,7 @@ public class VisionConfig {
     public static double FRAME_LATENCY_MS = 60;
     /** A tag fix resets odometry only with at least this many tags agreeing, a joint fit under RESET_MAX_RMS_PX, ... */
     public static int RESET_MIN_TAGS = 2;
-    public static double RESET_MAX_RMS_PX = 3.0;
+    public static double RESET_MAX_RMS_PX = 6.0;
     /** ... a frame no older than this (ms), a robot that was slower than these at the moment of the exposure (blur), ... */
     public static double RESET_MAX_AGE_MS = 500;
     public static double RESET_MAX_SPEED_CMPS = 50, RESET_MAX_TURN_DPS = 45;
