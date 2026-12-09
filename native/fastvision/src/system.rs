@@ -234,8 +234,15 @@ impl VisionSystem {
         pipe.cfg.pose_sigma_in = pr.sigma;
         let user_no_prior = pipe.cfg.no_prior;
         pipe.cfg.no_prior = user_no_prior || !pr.valid;
+        // robots are only looked for once the robot knows where it is: without a pose the field edge, the known HIVE shapes and the
+        // wall cannot be masked, so everything off the mats (bags, walls, people) would read as a robot
+        let user_do_robots = pipe.cfg.do_robots;
+        if !pr.valid {
+            pipe.cfg.do_robots = false;
+        }
         pipe.process::<B>(px, stride, pr.prior, tipped);
         pipe.cfg.no_prior = user_no_prior;
+        pipe.cfg.do_robots = user_do_robots;
         let mut r = pipe.result.clone();
         let gcfg = if pipe.cfg.do_goal { Some(pipe.cfg.goal.clone()) } else { None };
         drop(pipe);

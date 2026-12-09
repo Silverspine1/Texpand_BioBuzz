@@ -27,6 +27,8 @@ public final class FastVision {
     /** Goal setParam() ids: our alliance (0 red, 1 blue), colour S / V minimum, red hue window (wraps: h >= low or h <= high),
      *  blue hue window (OpenCV HSV), TIP rule: side threshold (deg), side frames, rate rule (deg/s), rate frames (0 = off),
      *  fit cost limit (x100), minimum our-colour cells. */
+    /** Lighting-adaptive ball gates and the component size / fill gates (percent). */
+    public static final int P_BALL_ADAPTIVE = 19, P_BALL_NEST_PCT = 20, P_BALL_FILL_PCT = 21, P_BALL_V_FLOOR = 22;
     public static final int P_GOAL_BLUE = 6, P_GOAL_S_MIN = 7, P_GOAL_V_MIN = 8, P_GOAL_RED_H_LOW = 9, P_GOAL_RED_H_HIGH = 10,
             P_GOAL_BLUE_H_LOW = 11, P_GOAL_BLUE_H_HIGH = 12, P_GOAL_SIDE_DEG = 13, P_GOAL_SIDE_FRAMES = 14, P_GOAL_RATE_DPS = 15,
             P_GOAL_RATE_FRAMES = 16, P_GOAL_MAX_COST_X100 = 17, P_GOAL_MIN_CELLS = 18;

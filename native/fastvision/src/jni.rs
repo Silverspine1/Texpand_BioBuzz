@@ -108,6 +108,10 @@ pub unsafe extern "C" fn Java_org_firstinspires_ftc_teamcode_fastvision_FastVisi
         12 => c.goal.blue_h_hi = v.clamp(0, 179),
         17 => c.goal.max_cost = (value / 100.0).clamp(0.05, 1.0),
         18 => c.goal.min_ours = v.clamp(1, 5000) as usize,
+        19 => c.ball_adaptive = v != 0,
+        20 => c.ball_nest_min = v.clamp(1, 100) as f32 / 100.0,
+        21 => c.ball_fill_min = v.clamp(1, 100) as f32 / 100.0,
+        22 => c.ball_v_floor = v.clamp(0, 255),
         _ => {}
     });
     0
