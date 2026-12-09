@@ -9,9 +9,8 @@ import java.util.Map;
 /**
  * Global ball map with short-term memory.
  *
- * Detections arrive in the ROBOT frame and are moved to the FIELD frame with the pose the robot had
- * when the frame was EXPOSED (pose history, interpolated), so the robot's own motion during the
- * pipeline delay cancels out. A ball that keeps landing on the same field spot is one track; its
+ * Detections arrive as FIELD points (the fastvision pipeline measures them with the pose of the exposure; the pose
+ * history here is only used for the visibility test of the balls that were not seen). A ball that keeps landing on the same field spot is one track; its
  * position is a running static-target estimate (more frames = more certain, close views dominate
  * because their measurement sigma is small).
  *
@@ -36,25 +35,23 @@ public final class BallMap {
     }
 
     private VisionParams p;
-    private final BallCamera cam;
     private final Map<Integer, Track> tracks = new LinkedHashMap<>();
     private int nextId = 0;
     private final ArrayDeque<double[]> hist = new ArrayDeque<>();   // {t, x, y, heading}
     public int created, droppedUnseen, droppedMemory, droppedCaptured;
 
-    /** Replaces the built-in camera cone when the detections come from another camera (see {@link #updateField}). */
+    /** Says whether a floor point is inside the camera's view from a pose (set by the owner; with none, nothing counts as a miss). */
     public interface ViewTest {
         boolean inView(double x, double y, double[] pose);
     }
 
     public ViewTest viewTest;
 
-    public BallMap(BallCamera cam) {
-        this.cam = cam;
-        this.p = cam.p;
+    public BallMap(VisionParams p) {
+        this.p = p;
     }
 
-    /** Tracker/planner tunables that changed without the camera geometry changing. */
+    /** Tracker/planner tunables that changed. */
     public void setParams(VisionParams v) { this.p = v; }
 
     public List<Track> all() { return new ArrayList<>(tracks.values()); }
@@ -95,31 +92,21 @@ public final class BallMap {
 
     /** Would a floor ball at field (x, y) be inside the image from {@code pose}? */
     public boolean inView(double x, double y, double[] pose) {
-        if (viewTest != null) return viewTest.inView(x, y, pose);
-        double[] r = cam.fieldToRobot(x, y, pose);
-        double[] cp = cam.cameraPos();
-        double rng = Math.hypot(r[0] - cp[0], r[1] - cp[1]);
-        if (rng < p.minViewRangeCm || rng > p.maxViewRangeCm) return false;
-        double[] uv = cam.project(r[0], r[1], p.ballRadiusCm);
-        if (uv == null) return false;
-        double m = p.viewMarginPx;
-        return uv[0] >= m && uv[0] <= cam.w - m && uv[1] >= m && uv[1] <= cam.h - m;
+        return viewTest != null && viewTest.inView(x, y, pose);
     }
 
-    /** Fold one frame in. dets are robot-frame floor positions {xr, yr}, seen at tExposeS. */
-    public void update(double tExposeS, List<ClusterDetector.Detection> dets, double tNowS) {
-        double[] pose = poseAt(tExposeS);
-        if (pose == null) return;
-        for (Track t : tracks.values()) t.seenNow = false;
-        List<double[]> meas = new ArrayList<>();      // {x, y, var}
-        double[] cp = cam.cameraPos();
-        for (ClusterDetector.Detection d : dets) {
-            double rng = Math.hypot(d.xr - cp[0], d.yr - cp[1]);
-            if (rng > p.maxDetRangeCm) continue;
-            double[] f = cam.robotToField(d.xr, d.yr, pose);
-            addMeasurement(meas, f[0], f[1], rng);
-        }
-        fold(meas, pose, tNowS);
+    // ---- robot <-> field (lateralSign handles the odometry frame's handedness) ----
+    public static double[] robotToField(double xr, double yr, double[] pose, int lateralSign) {
+        double hd = Math.toRadians(pose[2]), c = Math.cos(hd), s = Math.sin(hd);
+        double ls = lateralSign;      // robot-left = ls * (-sin h, cos h)
+        return new double[]{pose[0] + c * xr - ls * s * yr, pose[1] + s * xr + ls * c * yr};
+    }
+
+    public static double[] fieldToRobot(double xf, double yf, double[] pose, int lateralSign) {
+        double hd = Math.toRadians(pose[2]), c = Math.cos(hd), s = Math.sin(hd);
+        double dx = xf - pose[0], dy = yf - pose[1];
+        double ls = lateralSign;
+        return new double[]{c * dx + s * dy, ls * (-s * dx + c * dy)};
     }
 
     /**
@@ -214,7 +201,7 @@ public final class BallMap {
 
     /** The intake took a ball: remove the track nearest the mouth. */
     public void onCapture(double[] pose) {
-        double[] m = cam.robotToField(p.intakeForwardCm * 0.3, 0.0, pose);
+        double[] m = robotToField(p.intakeForwardCm * 0.3, 0.0, pose, p.lateralSign);
         Track best = null;
         double bd = p.intakeForwardCm * 0.5;
         for (Track t : tracks.values()) {

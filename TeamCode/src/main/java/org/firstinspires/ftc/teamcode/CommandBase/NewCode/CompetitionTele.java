@@ -44,7 +44,7 @@ import java.util.Locale;
  * The camera is the one mounted on the FRONT of the robot (optimizer mount BACK = robot x +214 mm); the chaser leads with the front intake
  * (CompetitionTuning.COLLECT_FRONT_INTAKE). Vision settings: VisionConfig; chaser: VisionSubsystem; this OpMode: CompetitionTuning (Dashboard).
  */
-@TeleOp(name = "Competition TeleOp", group = "Competition")
+@TeleOp(name = "TeleOp", group = "Competition")
 public class CompetitionTele extends OpModeEX {
     private final ShotHold hold = new ShotHold();
     private VisionRig rig;

@@ -25,7 +25,7 @@ public abstract class OpModeEX extends OpMode {
     public Transfer transfer = new Transfer(this);
     public ShooterController shooterController = new ShooterController(this);
     public DriveBase driveBase = new DriveBase(this);
-    /** Vision collect (camera + ball map + path to the balls). Opens the camera only when vision.enable() is called. */
+    /** Vision collect (camera + ball map + path to the balls). The camera runs in fastvision; this only drives the collect planner. */
     public VisionSubsystem vision = new VisionSubsystem(this);
 
 
