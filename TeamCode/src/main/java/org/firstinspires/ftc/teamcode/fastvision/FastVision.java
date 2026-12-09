@@ -17,11 +17,22 @@ public final class FastVision {
         System.loadLibrary("fastvision");
     }
 
-    public static final int OUT_LEN = 1600;
-    /** configure() flags. NO_ODOM: the robot pose comes from the AprilTags alone (they are searched in the whole picture). */
-    public static final int BALLS = 1, ROBOTS = 2, TAGS = 4, BENCH_NO_TAG_BACKOFF = 8, NO_PRIOR = 16, NO_ODOM = 32;
+    /** Must equal OUT_LEN in native/fastvision/src/system.rs (the native side writes this many doubles). */
+    public static final int OUT_LEN = 1700;
+    /** configure() flags. NO_ODOM: the robot pose comes from the AprilTags alone (they are searched in the whole picture).
+     *  GOAL: our HIVE rocker's angle from its alliance-coloured outline (runs in the vision job, needs the pose prior). */
+    public static final int BALLS = 1, ROBOTS = 2, TAGS = 4, BENCH_NO_TAG_BACKOFF = 8, NO_PRIOR = 16, NO_ODOM = 32, GOAL = 64;
     /** setParam() ids. P_TAG_MODE: 0 auto, 1 always search the whole picture, 2 only predict from the pose. */
     public static final int P_BALL_H_LOW = 0, P_BALL_H_HIGH = 1, P_BALL_S_MIN = 2, P_BALL_V_MIN = 3, P_ROBOT_FLOOR_TOL = 4, P_TAG_MODE = 5;
+    /** Goal setParam() ids: our alliance (0 red, 1 blue), colour S / V minimum, red hue window (wraps: h >= low or h <= high),
+     *  blue hue window (OpenCV HSV), TIP rule: side threshold (deg), side frames, rate rule (deg/s), rate frames (0 = off),
+     *  fit cost limit (x100), minimum our-colour cells. */
+    public static final int P_GOAL_BLUE = 6, P_GOAL_S_MIN = 7, P_GOAL_V_MIN = 8, P_GOAL_RED_H_LOW = 9, P_GOAL_RED_H_HIGH = 10,
+            P_GOAL_BLUE_H_LOW = 11, P_GOAL_BLUE_H_HIGH = 12, P_GOAL_SIDE_DEG = 13, P_GOAL_SIDE_FRAMES = 14, P_GOAL_RATE_DPS = 15,
+            P_GOAL_RATE_FRAMES = 16, P_GOAL_MAX_COST_X100 = 17, P_GOAL_MIN_CELLS = 18;
+    /** Why a frame gave no goal angle (Result.goalReason). */
+    public static final String[] GOAL_REASONS = {"ok", "no pose", "out of view", "too few goal-coloured pixels", "poor fit",
+            "view cannot tell the angle", "too close / too far", "off"};
 
     public static final String[] PROF_NAMES = {"spans", "balls: seed lattice", "balls: window fetch", "balls: runs", "balls: link",
             "balls: components+out", "robots: coarse", "robots: HIVE hull mask", "robots: frame mask", "robots: floor model",
@@ -52,6 +63,10 @@ public final class FastVision {
     public static native int debugCells(long handle, int cam, int includeFloor, long out, int capCells);
 
     public static native int resetLocalizer(long handle, double x, double y, double th);
+
+    /** Goal TIP filter: start of a match. side = sign of our rocker's start angle (red starts at -30: -1, blue at +30: +1,
+     *  0 = unknown). Clears the TIP count. */
+    public static native int goalReset(long handle, int side);
 
     /** Start of a frame: odometry pose (field inches, rad) and capture time [s]. Then processVision and processTags. */
     public static native int begin(long handle, int cam, double ox, double oy, double oth, double tSec);
@@ -87,6 +102,18 @@ public final class FastVision {
         public int nCands, tagMethod, blobs, tippedBits;
         public boolean priorValid, estValid;
         public double camYawDeg, globalSearchUs;
+        // ---- goal (our HIVE rocker), vision job with the GOAL flag
+        /** this frame: measured (ran), angle valid, angle (deg about the field x axis, red rests at -30, blue at +30), fit cost,
+         *  contrast, our-colour cells, visible share, reason (GOAL_REASONS), time (us) */
+        public boolean goalRan, goalValid;
+        public double goalDeg = Double.NaN, goalCost, goalContrast, goalCells, goalVisible, goalUs;
+        public int goalReason;
+        /** TIP filter after this frame (both cameras): newest frame time, time of the newest valid angle, that angle, swing rate
+         *  (deg/s, NaN = none), side (-1 / 0 / +1), TIPs counted, time of the last TIP (NaN = none). Times = camera frame clock (s). */
+        public double goalFiltT = Double.NaN, goalFiltValidT = Double.NaN, goalFiltDeg = Double.NaN, goalRateDps = Double.NaN, goalTipT = Double.NaN;
+        public int goalSide, goalTips;
+        /** fitted outline in source pixels, 2 CELLs x 12 points x (u, v); NaN = unused */
+        public double[] goalOutline = new double[48];
 
         public void decode(double[] o) {
             nBalls = (int) o[2];
@@ -106,6 +133,23 @@ public final class FastVision {
             tippedBits = (int) o[1565];
             camYawDeg = o[1566];
             globalSearchUs = prof[23];
+            goalRan = o[1567] != 0;
+            goalValid = o[1568] != 0;
+            goalDeg = o[1569];
+            goalCost = o[1570];
+            goalContrast = o[1571];
+            goalCells = o[1572];
+            goalVisible = o[1573];
+            goalReason = (int) o[1574];
+            goalUs = o[1575];
+            goalFiltT = o[1580];
+            goalFiltValidT = o[1581];
+            goalFiltDeg = o[1582];
+            goalRateDps = o[1584] != 0 ? o[1583] : Double.NaN;
+            goalSide = (int) o[1585];
+            goalTips = (int) o[1586];
+            goalTipT = o[1587];
+            System.arraycopy(o, 1600, goalOutline, 0, 48);
             for (int i = 0; i < nBalls; i++) {
                 int p = 32 + i * 12;
                 balls[i] = new double[]{o[p], o[p + 1], o[p + 2], o[p + 3], o[p + 6], o[p + 7], o[p + 8]};

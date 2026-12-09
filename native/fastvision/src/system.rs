@@ -6,13 +6,14 @@
 //! be processed by different threads at the same time (the same camera is processed one frame at a time).
 
 use crate::geom::*;
+use crate::goal::{FilterConfig, GoalDetector, GoalFilter, GoalOut};
 use crate::mountdata::MOUNTS;
 use crate::pipeline::*;
 use crate::tags::TagFinder;
 use crate::tagsearch::GlobalSearch;
 use std::sync::{Mutex, MutexGuard};
 
-pub const OUT_LEN: usize = 1600;
+pub const OUT_LEN: usize = 1700;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -111,6 +112,8 @@ pub struct VisionSystem {
     last_cam_fix_t: Mutex<[f64; 2]>,
     last_global_t: Mutex<[f64; 2]>,
     fix_count: Mutex<u32>,
+    goal_dets: Vec<Mutex<GoalDetector>>,
+    goal_filter: Mutex<GoalFilter>,
 }
 
 impl VisionSystem {
@@ -120,6 +123,7 @@ impl VisionSystem {
         let pipes = MOUNTS.iter().zip(cams.iter()).map(|(m, c)| Mutex::new(Pipeline::new(c, m.selfmask, cfg.clone()))).collect();
         let tagfs = cams.iter().map(|c| Mutex::new(TagFinder::new(c))).collect();
         let globals = MOUNTS.iter().zip(cams.iter()).map(|(m, c)| Mutex::new(GlobalSearch::new(c, m.selfmask))).collect();
+        let goal_dets = MOUNTS.iter().zip(cams.iter()).map(|(m, c)| Mutex::new(GoalDetector::new(c, m.selfmask))).collect();
         VisionSystem {
             pipes,
             tagfs,
@@ -135,7 +139,23 @@ impl VisionSystem {
             last_cam_fix_t: Mutex::new([-1e9; 2]),
             last_global_t: Mutex::new([-1e9; 2]),
             fix_count: Mutex::new(0),
+            goal_dets,
+            goal_filter: Mutex::new(GoalFilter::new(FilterConfig::default())),
         }
+    }
+
+    /// Goal TIP filter: new settings (keeps the state).
+    pub fn configure_goal_filter(&self, f: impl Fn(&mut FilterConfig)) {
+        f(&mut lock(&self.goal_filter).cfg);
+    }
+
+    /// Goal TIP filter: start of a match, the rocker's known start side (-1 / +1, 0 unknown); clears the TIP count.
+    pub fn reset_goal(&self, side: i8) {
+        lock(&self.goal_filter).reset(side);
+    }
+
+    pub fn goal_state(&self) -> crate::goal::FilterState {
+        lock(&self.goal_filter).st
     }
 
     /// Change the settings of every camera pipeline (stage switches, colour window, tolerances).
@@ -201,6 +221,11 @@ impl VisionSystem {
         lock(&self.priors)[cam] = Prior { prior, odom: prior, sigma, valid, t: 0.0 };
     }
 
+    /// Prior without the localizer, with the frame time (host evaluation of the goal filter).
+    pub fn begin_with_prior_t(&self, cam: usize, prior: Pose, sigma: f64, t_s: f64) {
+        lock(&self.priors)[cam] = Prior { prior, odom: prior, sigma, valid: true, t: t_s };
+    }
+
     /// Job 1 of a frame: balls and robots.
     pub fn vision<const B: usize>(&self, cam: usize, px: &[u8], stride: usize) -> FrameResult {
         let pr = lock(&self.priors)[cam];
@@ -212,8 +237,27 @@ impl VisionSystem {
         pipe.process::<B>(px, stride, pr.prior, tipped);
         pipe.cfg.no_prior = user_no_prior;
         let mut r = pipe.result.clone();
+        let gcfg = if pipe.cfg.do_goal { Some(pipe.cfg.goal.clone()) } else { None };
+        drop(pipe);
         r.prior_valid = pr.valid;
+        r.goal = GoalOut::default();
+        if let Some(gc) = gcfg {
+            // the goal needs the pose: without a prior the frame counts as blind
+            let meas = if pr.valid && !user_no_prior {
+                lock(&self.goal_dets[cam]).measure::<B>(px, stride, pr.prior, pr.sigma, &gc)
+            } else {
+                crate::goal::GoalMeas { ran: true, reason: crate::goal::R_NO_PRIOR, ..Default::default() }
+            };
+            let mut f = lock(&self.goal_filter);
+            f.push(pr.t, if meas.valid { Some(meas.tilt_deg) } else { None });
+            r.goal = GoalOut { meas, filt: f.st };
+        }
         r
+    }
+
+    /// The goal detector of a camera (debug views, host tools).
+    pub fn with_goal<R>(&self, cam: usize, f: impl FnOnce(&mut GoalDetector) -> R) -> R {
+        f(&mut lock(&self.goal_dets[cam]))
     }
 
     /// Job 2 of a frame: AprilTags and the pose fix. Predicts the tags from the pose when it is known; searches the whole
@@ -446,4 +490,44 @@ pub fn encode(res: &FrameResult, est: &Est, cam: &Cam, out: &mut [f64]) {
     out[1564] = est.valid as u8 as f64;
     out[1565] = est.tipped[0] as u8 as f64 + 2.0 * est.tipped[1] as u8 as f64;
     out[1566] = cam.yaw.to_degrees();
+    encode_goal(&res.goal, out);
+}
+
+/// Goal slots: [1567] measured this frame (1 ran, 0 not run), [1568] valid, [1569] angle deg, [1570] cost, [1571] contrast,
+/// [1572] our-colour cells, [1573] visible share, [1574] reason (goal.rs R_*), [1575] us, [1576] grid step deg,
+/// [1577..1579] alignment shift az / el deg; filter after this frame: [1580] newest frame time, [1581] time of the newest
+/// valid angle, [1582] that angle, [1583] rate deg/s (NaN = none), [1584] rate ok, [1585] side (-1 / 0 / +1), [1586] TIPs,
+/// [1587] time of the last TIP (NaN = none), [1588] false (rate-rule) TIPs; [1600..1648] fitted outline in source pixels
+/// (2 CELLs x 12 points x (u, v), NaN = unused).
+pub fn encode_goal(g: &GoalOut, out: &mut [f64]) {
+    let m = &g.meas;
+    let f = &g.filt;
+    out[1567] = m.ran as u8 as f64;
+    out[1568] = m.valid as u8 as f64;
+    out[1569] = m.tilt_deg;
+    out[1570] = m.cost;
+    out[1571] = m.contrast;
+    out[1572] = m.n_ours as f64;
+    out[1573] = m.visible;
+    out[1574] = m.reason as f64;
+    out[1575] = m.us as f64;
+    out[1576] = m.step_deg as f64;
+    out[1577] = m.shift_deg[0] as f64;
+    out[1578] = m.shift_deg[1] as f64;
+    out[1580] = f.t;
+    out[1581] = f.t_valid;
+    out[1582] = f.tilt_deg;
+    out[1583] = f.rate_dps;
+    out[1584] = f.rate_ok as u8 as f64;
+    out[1585] = f.side as f64;
+    out[1586] = f.tips as f64;
+    out[1587] = f.t_tip;
+    out[1588] = f.false_tips as f64;
+    for k in 0..2 {
+        for j in 0..12 {
+            let o = 1600 + k * 24 + 2 * j;
+            out[o] = m.outline[k][j][0] as f64;
+            out[o + 1] = m.outline[k][j][1] as f64;
+        }
+    }
 }

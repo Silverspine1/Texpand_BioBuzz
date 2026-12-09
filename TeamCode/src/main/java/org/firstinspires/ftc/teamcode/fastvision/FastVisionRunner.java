@@ -113,10 +113,10 @@ public final class FastVisionRunner {
         ox = xIn; oy = yIn; oth = thRad;
     }
 
-    /** flags = FastVision.BALLS | ROBOTS | TAGS | NO_PRIOR. */
+    /** flags = FastVision.BALLS | ROBOTS | TAGS | NO_PRIOR | GOAL. */
     public void configure(int flags, boolean redTipped, boolean blueTipped) {
         FastVision.configure(handle, flags, redTipped ? 1 : 0, blueTipped ? 1 : 0);
-        visionJob = (flags & (FastVision.BALLS | FastVision.ROBOTS)) != 0;
+        visionJob = (flags & (FastVision.BALLS | FastVision.ROBOTS | FastVision.GOAL)) != 0;
         tagsJob = (flags & FastVision.TAGS) != 0;   // without a pose prior the tags are searched in the whole picture
     }
 
@@ -168,6 +168,18 @@ public final class FastVisionRunner {
 
     public void setParam(int id, double v) {
         FastVision.setParam(handle, id, v);
+    }
+
+    /** Goal TIP filter: start of a match (side = sign of our rocker's start angle, red -1, blue +1); clears the TIP count. */
+    public void goalReset(int side) {
+        synchronized (lock) {
+            FastVision.goalReset(handle, side);
+        }
+    }
+
+    /** Display copies cost a resize per frame (~150 ms apart); an AUTO that only needs numbers turns them off. */
+    public void setDisplay(boolean on) {
+        wantDisplay = on;
     }
 
     public void resetLocalizer(double x, double y, double th) {

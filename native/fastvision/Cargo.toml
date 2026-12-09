@@ -13,6 +13,11 @@ crate-type = ["rlib", "cdylib"]
 name = "fvtest"
 path = "src/bin/fvtest.rs"
 
+# goal (HIVE rocker) tilt detector: single shots with overlays, static sweep, replay of a sim trajectory
+[[bin]]
+name = "fvgoal"
+path = "src/bin/fvgoal.rs"
+
 [dependencies]
 
 [target.'cfg(not(target_os = "android"))'.dependencies]

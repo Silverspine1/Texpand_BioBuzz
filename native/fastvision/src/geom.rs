@@ -259,12 +259,11 @@ const CLUSTERS: [(usize, [u8; 4], f64, f64, f64, f64); 4] = [
     (1, [42, 43, 44, 45], 12.7584, 12.8875, 49.6661, 0.5),
 ];
 
-/// All 16 tags for the HIVE states `tipped = [red, blue]`. ASSUMED print orientation: the tag's bottom edge faces the
-/// field centre line y = 0 (BIOBUZZ_FACTS.md: "bottom edge toward field centre").
-pub fn tags(tipped: [bool; 2]) -> Vec<Tag> {
+/// The 16 tags with both rockers at their start (rest) angles. ASSUMED print orientation: the tag's bottom edge faces
+/// the field centre line y = 0 (BIOBUZZ_FACTS.md: "bottom edge toward field centre").
+fn tags_rest() -> Vec<Tag> {
     let mut out = Vec::with_capacity(16);
-    for (hive, ids, cx, cy, cz, ny) in CLUSTERS {
-        let (cy, ny) = if tipped[hive] { (-cy, -ny) } else { (cy, ny) };
+    for (_hive, ids, cx, cy, cz, ny) in CLUSTERS {
         let n = unit([0.0, ny, -0.86603]);
         let t = [0.0, -n[2], n[1]]; // in-plane, perpendicular to x
         let bottom = if (t[1] > 0.0) == (cy < 0.0) { t } else { mul(t, -1.0) };
@@ -275,4 +274,194 @@ pub fn tags(tipped: [bool; 2]) -> Vec<Tag> {
         }
     }
     out
+}
+
+/// All 16 tags with the rockers at `angles_deg` = [red, blue] (about the field +x axis, the physics' `hive_angle_deg`):
+/// the start-state clusters turned with their rocker about its pivot.
+pub fn tags_at(angles_deg: [f64; 2]) -> Vec<Tag> {
+    let mut out = tags_rest();
+    for (k, t) in out.iter_mut().enumerate() {
+        let hive = CLUSTERS[k / 4].0;
+        let a = (angles_deg[hive] - HIVE_REST_DEG[hive]).to_radians();
+        if a == 0.0 {
+            continue;
+        }
+        let pv = HIVE_PIVOT[hive];
+        t.c = rot_x_about(t.c, pv, a);
+        t.n = rot_x_dir(t.n, a);
+        t.up = rot_x_dir(t.up, a);
+        t.right = rot_x_dir(t.right, a);
+    }
+    out
+}
+
+/// All 16 tags for the HIVE states `tipped = [red, blue]` (each rocker at its start angle or at the other stop).
+/// 2026-12-08: a tipped cluster is the start cluster TURNED about the pivot (the same ids stay on the same CELL). The first
+/// version mirrored each cluster in y, which put the other CELL's ids at the mirrored place (positions and orientations are
+/// identical, the ids of the two clusters of a HIVE were swapped).
+pub fn tags(tipped: [bool; 2]) -> Vec<Tag> {
+    let a = |h: usize| if tipped[h] { -HIVE_REST_DEG[h] } else { HIVE_REST_DEG[h] };
+    tags_at([a(0), a(1)])
+}
+
+// ----------------------------------------------------------------------------- field: HIVE rockers
+/// Pivot of each rocker (0 red, 1 blue), field frame, inches (CAD: bearing bores, axis along x at z 43.95).
+pub const HIVE_PIVOT: [V3; 2] = [[-12.7416, 0.0, 43.9497], [12.7584, 0.0, 43.9497]];
+/// Start angle of each rocker about the field +x axis (red: audience CELL up = -30, blue: scoring CELL up = +30).
+pub const HIVE_REST_DEG: [f64; 2] = [-30.0, 30.0];
+/// The rocker rests on stops at +-30 deg.
+pub const HIVE_STOP_DEG: f64 = 30.0;
+
+/// Rotation about the field x axis through `pivot` by `a` rad (+ turns +y toward +z).
+#[inline]
+pub fn rot_x_about(p: V3, pivot: V3, a: f64) -> V3 {
+    let (s, c) = a.sin_cos();
+    let (dy, dz) = (p[1] - pivot[1], p[2] - pivot[2]);
+    [p[0], pivot[1] + dy * c - dz * s, pivot[2] + dy * s + dz * c]
+}
+#[inline]
+pub fn rot_x_dir(d: V3, a: f64) -> V3 {
+    rot_x_about(d, [0.0; 3], a)
+}
+
+/// One CELL as a closed pentagonal prism: 0..5 the mouth pentagon (CAD front Goal Rib outline; vertex order bottom-left,
+/// bottom-right, shoulder, gable apex, shoulder), 5..10 the same 12.0 in deeper (the back wall). The bottom edge is
+/// lowered 1.10 in so the bottom face is the plane of the tag cluster (the bottom skin sits below the rib).
+pub type CellPrism = [V3; 10];
+
+/// RED rocker at its start angle: (mouth pentagon, outward mouth normal) of the audience and the scoring CELL
+/// (data/biobuzz/cad/field_geometry_extracted.json). BLUE = the same rocker turned 180 deg about z, at x = +12.7584.
+const RED_CELLS_REST: [([V3; 5], V3); 2] = [
+    (
+        [[-23.232, -18.777, 54.3408], [-2.251, -18.777, 54.3408], [-2.251, -15.652, 59.7535], [-12.7415, -12.063, 65.9699], [-23.232, -15.652, 59.7535]],
+        [0.0, -0.86603, 0.5],
+    ),
+    (
+        [[-23.232, 18.3872, 32.8842], [-2.251, 18.3872, 32.8842], [-2.251, 21.5122, 38.2969], [-12.7415, 25.1012, 44.5132], [-23.232, 21.5122, 38.2969]],
+        [0.0, 0.86603, -0.5],
+    ),
+];
+const CELL_DEPTH_IN: f64 = 12.018;
+const CELL_FLOOR_DROP_IN: f64 = 1.10;
+
+fn cell_prism_rest(hive: usize, cell: usize) -> CellPrism {
+    let (pent, nrm) = RED_CELLS_REST[cell];
+    let mut front = pent;
+    let bm = mul(add(pent[0], pent[1]), 0.5);
+    let vd = sub(pent[3], bm);
+    let vd = unit(sub(vd, mul(nrm, dot(vd, nrm))));
+    front[0] = sub(front[0], mul(vd, CELL_FLOOR_DROP_IN));
+    front[1] = sub(front[1], mul(vd, CELL_FLOOR_DROP_IN));
+    let mut p = [[0.0; 3]; 10];
+    for i in 0..5 {
+        p[i] = front[i];
+        p[5 + i] = sub(front[i], mul(nrm, CELL_DEPTH_IN));
+    }
+    if hive == 1 {
+        let (rx, bx) = (HIVE_PIVOT[0][0], HIVE_PIVOT[1][0]);
+        for q in p.iter_mut() {
+            *q = [bx - (q[0] - rx), -q[1], q[2]];
+        }
+    }
+    p
+}
+
+/// The two CELL prisms of rocker `hive` (0 red, 1 blue) at `angle_deg` about the field +x axis.
+pub fn rocker_cells(hive: usize, angle_deg: f64) -> [CellPrism; 2] {
+    let a = (angle_deg - HIVE_REST_DEG[hive]).to_radians();
+    let pv = HIVE_PIVOT[hive];
+    let mut out = [cell_prism_rest(hive, 0), cell_prism_rest(hive, 1)];
+    for c in out.iter_mut() {
+        for q in c.iter_mut() {
+            *q = rot_x_about(*q, pv, a);
+        }
+    }
+    out
+}
+
+/// Faces of a prism as vertex index lists (outward order not guaranteed; use `prism_planes`).
+pub const PRISM_FACES: [&[usize]; 7] = [&[0, 1, 2, 3, 4], &[5, 6, 7, 8, 9], &[0, 1, 6, 5], &[1, 2, 7, 6], &[2, 3, 8, 7], &[3, 4, 9, 8], &[4, 0, 5, 9]];
+
+/// Outward plane (unit normal n, offset d: n . p <= d inside) of every face of a convex prism.
+pub fn prism_planes(p: &CellPrism) -> [(V3, f64); 7] {
+    let mut c = [0.0; 3];
+    for q in p {
+        c = add(c, mul(*q, 0.1));
+    }
+    let mut out = [([0.0; 3], 0.0); 7];
+    for (k, f) in PRISM_FACES.iter().enumerate() {
+        let n = unit(cross(sub(p[f[1]], p[f[0]]), sub(p[f[2]], p[f[0]])));
+        let n = if dot(n, sub(p[f[0]], c)) < 0.0 { mul(n, -1.0) } else { n };
+        out[k] = (n, dot(n, p[f[0]]));
+    }
+    out
+}
+
+/// Ray / convex prism: (t, index of the face hit) of the entry point, if the ray enters it at t > 0.
+pub fn ray_prism(o: V3, d: V3, planes: &[(V3, f64); 7]) -> Option<(f64, usize)> {
+    let (mut tn, mut tf, mut face) = (f64::NEG_INFINITY, f64::INFINITY, 0usize);
+    for (k, (n, off)) in planes.iter().enumerate() {
+        let den = dot(*n, d);
+        let dist = off - dot(*n, o);
+        if den.abs() < 1e-12 {
+            if dist < 0.0 {
+                return None;
+            }
+            continue;
+        }
+        let t = dist / den;
+        if den < 0.0 {
+            if t > tn {
+                tn = t;
+                face = k;
+            }
+        } else if t < tf {
+            tf = t;
+        }
+        if tn > tf {
+            return None;
+        }
+    }
+    if tn > 1e-9 && tn <= tf {
+        Some((tn, face))
+    } else {
+        None
+    }
+}
+
+/// The printed panel on each A-frame of the HIVE structure (rules 9.6.1: "a panel is attached to each side of the frame
+/// with the BIOBUZZ logo"; may be absent): the triangle of the two legs, field frame.
+pub fn frame_panels() -> [[V3; 3]; 2] {
+    [
+        [[-24.2808, -18.5, 0.45], [-24.2808, 18.5, 0.45], [-12.2426, 0.0, 41.4]],
+        [[24.2956, -18.5, 0.45], [24.2956, 18.5, 0.45], [12.2574, 0.0, 41.4]],
+    ]
+}
+
+/// Ray / triangle (Moller-Trumbore): t > 0 of the hit.
+pub fn ray_tri(o: V3, d: V3, t: &[V3; 3]) -> Option<f64> {
+    let e1 = sub(t[1], t[0]);
+    let e2 = sub(t[2], t[0]);
+    let pv = cross(d, e2);
+    let det = dot(e1, pv);
+    if det.abs() < 1e-12 {
+        return None;
+    }
+    let inv = 1.0 / det;
+    let tv = sub(o, t[0]);
+    let u = dot(tv, pv) * inv;
+    if !(0.0..=1.0).contains(&u) {
+        return None;
+    }
+    let qv = cross(tv, e1);
+    let v = dot(d, qv) * inv;
+    if v < 0.0 || u + v > 1.0 {
+        return None;
+    }
+    let tt = dot(e2, qv) * inv;
+    if tt > 1e-9 {
+        Some(tt)
+    } else {
+        None
+    }
 }

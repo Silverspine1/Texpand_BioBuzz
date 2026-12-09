@@ -19,6 +19,8 @@ pub struct Bot {
 #[derive(Clone)]
 pub struct Scene {
     pub tipped: [bool; 2],
+    /// rocker angles [red, blue] about the field +x axis (deg); NaN = from `tipped` (start angle or the other stop)
+    pub hive_deg: [f64; 2],
     pub balls: Vec<V3>,
     pub bots: Vec<Bot>,
     pub gain: f64,
@@ -26,9 +28,53 @@ pub struct Scene {
 }
 
 pub struct Renderer {
-    pub tags_by_state: Vec<Vec<Tag>>, // index = red_tipped + 2 * blue_tipped
     pub db: TagDb,
     pub frame: Vec<Capsule>,
+    /// draw the printed panels on the HIVE A-frames (rules 9.6.1; may be absent at an event). Off by default (the ball / robot /
+    /// tag evaluations were made without them); the goal tools (fvgoal) turn them on as the harder case for the goal view.
+    pub panels: bool,
+}
+
+impl Scene {
+    /// Rocker angles [red, blue] (deg about the field +x axis).
+    pub fn angles(&self) -> [f64; 2] {
+        let mut a = [0.0; 2];
+        for h in 0..2 {
+            a[h] = if self.hive_deg[h].is_finite() {
+                self.hive_deg[h]
+            } else if self.tipped[h] {
+                -HIVE_REST_DEG[h]
+            } else {
+                HIVE_REST_DEG[h]
+            };
+        }
+        a
+    }
+}
+
+/// Per-scene HIVE geometry: tags and CELL prisms at the scene's rocker angles.
+pub struct HiveGeo {
+    pub tags: Vec<Tag>,
+    /// (hive, prism, face planes, tag cluster index) for the four CELLs
+    pub cells: Vec<(usize, CellPrism, [(V3, f64); 7], usize)>,
+    pub panels: Vec<[V3; 3]>,
+}
+
+/// tag cluster (index into `tags_at` / 4) of CELL (hive, cell) of `rocker_cells`
+pub const CLUSTER_OF_CELL: [[usize; 2]; 2] = [[0, 1], [3, 2]];
+
+impl HiveGeo {
+    pub fn new(sc: &Scene, panels: bool) -> HiveGeo {
+        let ang = sc.angles();
+        let mut cells = Vec::new();
+        for h in 0..2 {
+            let pr = rocker_cells(h, ang[h]);
+            for c in 0..2 {
+                cells.push((h, pr[c], prism_planes(&pr[c]), CLUSTER_OF_CELL[h][c]));
+            }
+        }
+        HiveGeo { tags: tags_at(ang), cells, panels: if panels { frame_panels().to_vec() } else { Vec::new() } }
+    }
 }
 
 #[inline]
@@ -53,11 +99,7 @@ struct Hit {
 
 impl Renderer {
     pub fn new() -> Renderer {
-        let mut tags_by_state = Vec::new();
-        for s in 0..4 {
-            tags_by_state.push(tags([s & 1 == 1, s & 2 == 2]));
-        }
-        Renderer { tags_by_state, db: TagDb::new(), frame: hive_frame() }
+        Renderer { db: TagDb::new(), frame: hive_frame(), panels: false }
     }
 
     fn tag_texture(&self, tg: &Tag, q: V3) -> Option<f64> {
@@ -87,23 +129,13 @@ impl Renderer {
         if self.frame.iter().any(|c| ray_cyl(o, d, c.a, c.b, c.r + 0.3).map(|t| t < dist - 1.0).unwrap_or(false)) {
             return true;
         }
-        // HIVE cell panels (21 x 8.6 in planes of the tag clusters)
-        let st = sc.tipped[0] as usize + 2 * sc.tipped[1] as usize;
-        let tg = &self.tags_by_state[st];
-        for cl in 0..4 {
-            let t0 = &tg[cl * 4];
-            let cc = [(t0.c[0] + tg[cl * 4 + 3].c[0]) * 0.5, t0.c[1], t0.c[2]];
-            let den = dot(d, t0.n);
-            if den.abs() < 1e-9 {
-                continue;
-            }
-            let t = dot(sub(cc, o), t0.n) / den;
-            if t > 0.0 && t < dist - 1.0 {
-                let dd = sub(add(o, mul(d, t)), cc);
-                if dot(dd, [1.0, 0.0, 0.0]).abs() < 10.5 && dot(dd, t0.up).abs() < 4.3 {
-                    return true;
-                }
-            }
+        // HIVE CELLs (prisms at the scene's rocker angles) and the A-frame panels
+        let geo = HiveGeo::new(sc, self.panels);
+        if geo.cells.iter().any(|c| ray_prism(o, d, &c.2).map(|(t, _)| t < dist - 1.0).unwrap_or(false)) {
+            return true;
+        }
+        if geo.panels.iter().any(|p| ray_tri(o, d, p).map(|t| t < dist - 1.0).unwrap_or(false)) {
+            return true;
         }
         false
     }
@@ -112,6 +144,8 @@ impl Renderer {
     pub fn render(&self, cam: &Cam, own: Pose, selfmask: &[u8], sc: &Scene) -> Vec<u8> {
         let (w, h) = (cam.lens.w, cam.lens.h);
         let mut img = vec![0u8; w * h * 3];
+        let geo = HiveGeo::new(sc, self.panels);
+        let geo = &geo;
         let nthreads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(8);
         let rows_per = (h + nthreads - 1) / nthreads;
         std::thread::scope(|s| {
@@ -121,7 +155,7 @@ impl Renderer {
                     for (ry, row) in chunk.chunks_mut(w * 3).enumerate() {
                         let y = ci * rows_per + ry;
                         for x in 0..w {
-                            let c = me.shade(cam, own, selfmask, sc, x, y);
+                            let c = me.shade(cam, own, selfmask, sc, geo, x, y);
                             row[x * 3] = c[0];
                             row[x * 3 + 1] = c[1];
                             row[x * 3 + 2] = c[2];
@@ -133,7 +167,7 @@ impl Renderer {
         img
     }
 
-    fn shade(&self, cam: &Cam, own: Pose, selfmask: &[u8], sc: &Scene, x: usize, y: usize) -> [u8; 3] {
+    fn shade(&self, cam: &Cam, own: Pose, selfmask: &[u8], sc: &Scene, geo: &HiveGeo, x: usize, y: usize) -> [u8; 3] {
         let noise = |c: f64, k: u32| -> f64 { c + 6.0 * (hf(x as i32, y as i32, sc.seed.wrapping_add(k)) - 0.5) };
         if !selfmask.is_empty() && selfmask[(y / 8) * 160 + x / 8] != 0 {
             let v = 70.0 + 20.0 * hf((x / 5) as i32, (y / 5) as i32, 7);
@@ -194,31 +228,38 @@ impl Renderer {
                 }
             }
         }
-        // HIVE cells: coloured panel + tag cluster plate
-        let st = sc.tipped[0] as usize + 2 * sc.tipped[1] as usize;
-        let tg = &self.tags_by_state[st];
-        for cl in 0..4 {
-            let t0 = &tg[cl * 4];
-            let nrm = t0.n;
-            let cc = [(t0.c[0] + tg[cl * 4 + 3].c[0]) * 0.5, t0.c[1], t0.c[2]];
-            let den = dot(d, nrm);
-            if den.abs() < 1e-9 {
-                continue;
+        // HIVE A-frame panels (printed; the logo is not modelled: grey with dark / yellow blotches)
+        for pn in &geo.panels {
+            if let Some(t) = ray_tri(o, d, pn) {
+                if t < best.t {
+                    let p = add(o, mul(d, t));
+                    let k = hf((p[1] * 0.4) as i32, (p[2] * 0.4) as i32, 23);
+                    let col = if k < 0.15 { [40.0, 38.0, 35.0] } else if k < 0.3 { [120.0, 118.0, 112.0] } else { [205.0, 205.0, 200.0] };
+                    best = Hit { t, col };
+                }
             }
-            let t = dot(sub(cc, o), nrm) / den;
-            if t <= 0.0 || t >= best.t {
-                continue;
-            }
-            let p = add(o, mul(d, t));
-            let dd = sub(p, cc);
-            let lx = dot(dd, [1.0, 0.0, 0.0]);
-            let ly = dot(dd, t0.up);
-            if lx.abs() < 10.5 && ly.abs() < 4.3 {
-                let mut col = if cl < 2 { [150.0, 35.0, 35.0] } else { [35.0, 60.0, 150.0] };
-                if lx.abs() < 8.8 && ly.abs() < 2.6 {
+        }
+        // HIVE CELLs: alliance-coloured prisms (the open mouth reads darker: the inside of the basket); the bottom face carries
+        // the white tag plate with the 4 tags
+        let light = unit([0.3, 0.2, 1.0]);
+        for (hive, _pr, planes, cl) in &geo.cells {
+            if let Some((t, face)) = ray_prism(o, d, planes) {
+                if t >= best.t {
+                    continue;
+                }
+                let p = add(o, mul(d, t));
+                let base = if *hive == 0 { [175.0, 45.0, 40.0] } else { [40.0, 70.0, 170.0] };
+                let nrm = planes[face].0;
+                let k = if face == 0 { 0.42 } else { 0.55 + 0.45 * dot(nrm, light).max(0.0) };
+                let mut col = [base[0] * k, base[1] * k, base[2] * k];
+                let t0 = &geo.tags[cl * 4];
+                let t3 = &geo.tags[cl * 4 + 3];
+                let cc = mul(add(t0.c, t3.c), 0.5);
+                let dd = sub(p, cc);
+                if dot(dd, t0.n).abs() < 0.6 && dot(dd, t0.right).abs() < 8.8 && dot(dd, t0.up).abs() < 2.6 {
                     col = [235.0, 235.0, 235.0];
-                    for k in 0..4 {
-                        if let Some(v) = self.tag_texture(&tg[cl * 4 + k], p) {
+                    for kk in 0..4 {
+                        if let Some(v) = self.tag_texture(&geo.tags[cl * 4 + kk], p) {
                             let g = 22.0 + 215.0 * v;
                             col = [g, g, g];
                         }

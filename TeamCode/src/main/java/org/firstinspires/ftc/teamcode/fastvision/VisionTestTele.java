@@ -82,6 +82,7 @@ public class VisionTestTele extends LinearOpMode {
     private int appliedFlags = -1;
     private int[] appliedParams = {-1, -1, -1, -1, -1, -1};
     private boolean appliedTipR, appliedTipB;
+    private Boolean appliedGoalBlue = null;
     private double[] appliedField = {Double.NaN, 0, 0, 0};
     private final ExecutorService saver = Executors.newSingleThreadExecutor();
     private boolean[] savePending = new boolean[2];
@@ -329,10 +330,16 @@ public class VisionTestTele extends LinearOpMode {
             default: flags = FastVision.TAGS; break;
         }
         if (!usePrior()) flags |= FastVision.NO_ODOM;
+        if (VisionConfig.GOAL) flags |= FastVision.GOAL;
         boolean tr = false, tb = false;
         if (VisionConfig.FEED == 1 && sim.current() != null) {
             tr = sim.current().tippedRed;
             tb = sim.current().tippedBlue;
+        }
+        if (appliedGoalBlue == null || appliedGoalBlue != VisionConfig.GOAL_BLUE) {
+            runner.setParam(FastVision.P_GOAL_BLUE, VisionConfig.GOAL_BLUE ? 1 : 0);
+            runner.goalReset(VisionConfig.GOAL_BLUE ? 1 : -1);
+            appliedGoalBlue = VisionConfig.GOAL_BLUE;
         }
         if (flags != appliedFlags || tr != appliedTipR || tb != appliedTipB) {
             runner.configure(flags, tr, tb);
@@ -414,6 +421,13 @@ public class VisionTestTele extends LinearOpMode {
                 if (!r.priorValid) telemetry.addLine("   (no field position yet: the pose is unknown until an AprilTag fix)");
             }
             if (showTags()) tagTelemetry(cam, r);
+            if (VisionConfig.GOAL && r.goalRan) {
+                String why = r.goalReason >= 0 && r.goalReason < FastVision.GOAL_REASONS.length ? FastVision.GOAL_REASONS[r.goalReason] : "?";
+                telemetry.addData(CAM[cam] + " GOAL", r.goalValid
+                        ? String.format(Locale.US, "angle %.1f deg (fit %.2f, contrast %.2f, %d cells, %.0f %% visible, %.1f ms)", r.goalDeg, r.goalCost, r.goalContrast, (int) r.goalCells, 100 * r.goalVisible, r.goalUs / 1000.0)
+                        : String.format(Locale.US, "no angle: %s (%d cells, %.1f ms)", why, (int) r.goalCells, r.goalUs / 1000.0));
+                telemetry.addLine(String.format(Locale.US, "      goal filter: angle %.1f, rate %.0f deg/s, side %+d, TIPs %d", r.goalFiltDeg, r.goalRateDps, r.goalSide, r.goalTips));
+            }
             if (VisionConfig.EXTRA_TELEMETRY) {
                 telemetry.addLine(String.format(Locale.US, "   time ms: total %.1f | balls %.1f robots %.1f tags %.1f (whole-picture search %.1f) | cells read %.0f of %.0f",
                         r.totalUs / 1000, r.ballsUs / 1000, r.robotsUs / 1000, r.tagsUs / 1000, r.globalSearchUs / 1000, r.activeCells, r.gridCells));
@@ -522,6 +536,17 @@ public class VisionTestTele extends LinearOpMode {
 
     /** Draws the detections of one frame: `sc` = display pixels per source pixel (0.5 for the 640 x 480 view, 1.0 for a saved full-size picture). */
     private void drawOverlay(Canvas c, Paint p, FastVision.Result r, int cam, int ox, float sc) {
+        if (VisionConfig.GOAL && r.goalRan && r.goalValid) {
+            p.setColor(Color.CYAN);
+            for (int k = 0; k < 2; k++) {
+                for (int j = 0; j < 12; j++) {
+                    int a = 24 * k + 2 * j, b = 24 * k + 2 * ((j + 1) % 12);
+                    if (Double.isNaN(r.goalOutline[b])) b = 24 * k;
+                    if (Double.isNaN(r.goalOutline[a]) || Double.isNaN(r.goalOutline[b])) break;
+                    c.drawLine(ox + (float) r.goalOutline[a] * sc, (float) r.goalOutline[a + 1] * sc, ox + (float) r.goalOutline[b] * sc, (float) r.goalOutline[b + 1] * sc, p);
+                }
+            }
+        }
         if (showRobots() && VisionConfig.SHOW_ROBOT_MASK) {
             double[] cells = runner.debugCells(cam, VisionConfig.SHOW_FLOOR_CELLS);
             if (cells.length > 1) {
