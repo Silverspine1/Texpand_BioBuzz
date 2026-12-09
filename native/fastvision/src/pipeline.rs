@@ -23,6 +23,21 @@ pub struct Config {
     pub ball_h_hi: i32,
     pub ball_s_min: i32,
     pub ball_v_min: i32,
+    /// lighting-adaptive ball gates (see fetch): V threshold relative to the local background, capped by ball_v_min; dark-hue and
+    /// bright-saturation relaxation. ball_v_floor = the lowest V that still counts (sensor noise below it).
+    pub ball_adaptive: bool,
+    pub ball_v_floor: i32,
+    /// size / fill gates of a ball component: found area over the area the lens model expects (perforated balls and an assumed
+    /// lens both make it small), and found area over its bounding box
+    pub ball_nest_min: f32,
+    pub ball_fill_min: f32,
+    /// V gate = this percent of the local background V (capped by ball_v_min); in a region darker than ball_dark_bg the hue window
+    /// opens down to 0 (a camera's dark-level crush turns yellow into red); gap_frac = hole / shading gap bridged when linking runs
+    pub ball_v_ratio_pct: i32,
+    pub ball_dark_bg: i32,
+    pub ball_gap_frac: f32,
+    /// join fragments of one ball (lit / shaded sides) into one component
+    pub ball_merge: bool,
     /// no pose prior (nothing knows where the robot is): no wall pruning, no field filters
     pub no_prior: bool,
     /// no odometry at all: the pose comes from the AprilTags only (global tag search)
@@ -59,9 +74,17 @@ impl Default for Config {
             robot_min_height_in: 2.2,
             pose_sigma_in: 2.0,
             ball_h_lo: 14,
-            ball_h_hi: 30,
-            ball_s_min: 145,
+            ball_h_hi: 34,
+            ball_s_min: 120,
             ball_v_min: 115,
+            ball_adaptive: true,
+            ball_v_floor: 24,
+            ball_nest_min: 0.25,
+            ball_fill_min: 0.30,
+            ball_v_ratio_pct: 140,
+            ball_dark_bg: 25,
+            ball_gap_frac: 0.30,
+            ball_merge: true,
             no_prior: false,
             no_odom: false,
             tag_mode: 0,
@@ -163,12 +186,18 @@ pub struct FrameResult {
 }
 
 const NB: usize = 6;
+/// column segments of the floor model
+const NSEG: usize = 3;
 const CLS_NONE: u8 = 0;
 const CLS_FLOOR: u8 = 1;
 const CLS_NOT: u8 = 2;
 const CLS_KNOWN: u8 = 3;
 /// the robot detector works on a coarse lattice: one grid cell in every CS x CS
 const CS: usize = 3;
+/// host debugging: print every ball component and its size test
+pub static BALL_DEBUG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// block size (grid cells) of the local-background brightness map
+const BS: usize = 12;
 const CSF: f64 = CS as f64;
 
 pub struct Pipeline {
@@ -181,6 +210,10 @@ pub struct Pipeline {
     src_b: usize,
     fetched: u32,
     ball_cover: Vec<u8>,
+    // local background brightness (V), one value per BS x BS block of the grid, rebuilt every frame
+    bg: Vec<u8>,
+    bgw: usize,
+    bgh: usize,
     wins: Vec<[u32; 4]>,
     pub cfg: Config,
     // grid, 4 bytes per cell: luma, chroma, red-blue (+128), flags (bit0 ball, bit1 active)
@@ -228,6 +261,9 @@ impl Pipeline {
             src_b: 4,
             fetched: 0,
             ball_cover: vec![0; cw * ch],
+            bg: vec![60; ((gw + BS - 1) / BS) * ((gh + BS - 1) / BS)],
+            bgw: (gw + BS - 1) / BS,
+            bgh: (gh + BS - 1) / BS,
             wins: Vec::new(),
             cells: vec![0; gw * gh * 4],
             top: vec![0; gw],
@@ -287,6 +323,9 @@ impl Pipeline {
         }
         self.fetched = 0;
         self.ball_cover.iter_mut().for_each(|v| *v = 0);
+        if self.cfg.ball_adaptive {
+            self.build_bg();
+        }
         let t_c = Instant::now();
         if self.cfg.do_balls {
             self.balls(prior, &mut res.balls);
@@ -376,6 +415,61 @@ impl Pipeline {
         }
     }
 
+    /// Brightness (max channel) of the background in every block: the median of 3 x 3 pixel samples. Balls, tags and robot parts
+    /// are a minority of a block, so the median is the floor (or the wall) there; blocks with no usable sample take the picture median.
+    fn build_bg(&mut self) {
+        let (gw, gh) = (self.plan.gw, self.plan.gh);
+        let mut all: Vec<u8> = Vec::with_capacity(self.bg.len());
+        let mut have = vec![false; self.bg.len()];
+        for by in 0..self.bgh {
+            for bx in 0..self.bgw {
+                let mut s = [0u8; 9];
+                let mut n = 0;
+                for sy in 0..3 {
+                    for sx in 0..3 {
+                        let r = by * BS + BS * (2 * sy + 1) / 6;
+                        let c = bx * BS + BS * (2 * sx + 1) / 6;
+                        if r >= gh || c >= gw || (r as u16) < self.top[c] {
+                            continue;
+                        }
+                        let ofs = self.off[r * gw + c];
+                        if ofs == NONE {
+                            continue;
+                        }
+                        // SAFETY: same offsets and bounds as fetch()
+                        let v = unsafe {
+                            let a = self.src_ptr.add(ofs as usize);
+                            (*a).max(*a.add(1)).max(*a.add(2))
+                        };
+                        s[n] = v;
+                        n += 1;
+                    }
+                }
+                if n >= 3 {
+                    let sl = &mut s[..n];
+                    sl.sort_unstable();
+                    // lower third, not the median: a ball close to the camera covers most of a block, and its own brightness would
+                    // then become the 'background' it has to stand out from
+                    let m = sl[n / 3];
+                    self.bg[by * self.bgw + bx] = m;
+                    have[by * self.bgw + bx] = true;
+                    all.push(m);
+                }
+            }
+        }
+        let g = if all.is_empty() {
+            60
+        } else {
+            all.sort_unstable();
+            all[all.len() / 2]
+        };
+        for (i, h) in have.iter().enumerate() {
+            if !h {
+                self.bg[i] = g;
+            }
+        }
+    }
+
     // ------------------------------------------------------------------ gather + colour classes
     /// Read one grid cell from the source image on demand (2 x 2 pixel average), at most once per frame.
     #[inline]
@@ -410,7 +504,31 @@ impl Pipeline {
         // HSV window (OpenCV scale). S and V gate first so the hue division only runs for candidate cells.
         let mx = rr.max(gg).max(bb);
         let dlt = mx - rr.min(gg).min(bb);
-        let ball = (mx >= self.cfg.ball_v_min && dlt > 0 && dlt * 255 >= self.cfg.ball_s_min * mx && {
+        // Lighting-adaptive gates (cfg.ball_adaptive): the brightness a ball must reach is relative to the LOCAL background (the
+        // median of the block this cell is in), so a dim corner, a dark room and a beam of light each use their own threshold;
+        // ball_v_min is the cap. In the dark the hue of a yellow ball slides toward red, so the low edge of the window opens;
+        // in a very bright spot the saturation of everything drops, so its minimum relaxes.
+        let (v_gate, s_min, h_lo) = if self.cfg.ball_adaptive {
+            let bg = self.bg[(r / BS).min(self.bgh - 1) * self.bgw + (c / BS).min(self.bgw - 1)] as i32;
+            let cap = self.cfg.ball_v_min.max(self.cfg.ball_v_floor);
+            let vg = (bg * self.cfg.ball_v_ratio_pct / 100).max(self.cfg.ball_v_floor).min(cap);
+            let sm = if mx >= 200 { self.cfg.ball_s_min * 65 / 100 } else { self.cfg.ball_s_min };
+            let hl = if self.cfg.ball_h_lo <= self.cfg.ball_h_hi {
+                if bg < self.cfg.ball_dark_bg && mx < 100 {
+                    0
+                } else if mx < 70 {
+                    (self.cfg.ball_h_lo - 8).max(0)
+                } else {
+                    self.cfg.ball_h_lo
+                }
+            } else {
+                self.cfg.ball_h_lo
+            };
+            (vg, sm, hl)
+        } else {
+            (self.cfg.ball_v_min, self.cfg.ball_s_min, self.cfg.ball_h_lo)
+        };
+        let ball = (mx >= v_gate && dlt > 0 && dlt * 255 >= s_min * mx && {
             let mut h = if mx == rr {
                 30 * (gg - bb) / dlt
             } else if mx == gg {
@@ -421,10 +539,10 @@ impl Pipeline {
             if h < 0 {
                 h += 180;
             }
-            if self.cfg.ball_h_lo <= self.cfg.ball_h_hi {
-                h >= self.cfg.ball_h_lo && h <= self.cfg.ball_h_hi
+            if h_lo <= self.cfg.ball_h_hi {
+                h >= h_lo && h <= self.cfg.ball_h_hi
             } else {
-                h >= self.cfg.ball_h_lo || h <= self.cfg.ball_h_hi
+                h >= h_lo || h <= self.cfg.ball_h_hi
             }
         }) as u8;
         self.cells[o] = rr as u8;
@@ -564,7 +682,7 @@ impl Pipeline {
         // link runs on adjacent rows (8-connectivity) and across a hole of up to `gap` cells / rows (holes in the ball)
         for i in 0..n {
             let [r, c0, c1] = self.runs[i];
-            let gap = ((p.ball_rad_az[(r as usize).min(p.gh - 1)] * 0.30) as u32).clamp(1, 6);
+            let gap = ((p.ball_rad_az[(r as usize).min(p.gh - 1)] * self.cfg.ball_gap_frac) as u32).clamp(1, 8);
             for back in 1..=gap.min(r - r0 as u32) {
                 let rr = (r - back) as usize - r0;
                 for j in row_start[rr]..row_start[rr + 1] {
@@ -591,24 +709,58 @@ impl Pipeline {
             r1: u32,
             used: bool,
         }
-        let mut comps: Vec<Comp> = vec![Comp::default(); n];
-        let mut roots = Vec::new();
-        for i in 0..n {
-            let rt = find(&mut self.parent, i as u32) as usize;
-            let [r, c0, c1] = self.runs[i];
-            let cm = &mut comps[rt];
-            if !cm.used {
-                *cm = Comp { area: 0.0, sc: 0.0, sr: 0.0, c0: c0, c1: c1, r0: r, r1: r, used: true };
-                roots.push(rt);
+        let mut comps: Vec<Comp> = Vec::new();
+        let mut roots: Vec<usize> = Vec::new();
+        for pass in 0..2 {
+            comps = vec![Comp::default(); n];
+            roots = Vec::new();
+            for i in 0..n {
+                let rt = find(&mut self.parent, i as u32) as usize;
+                let [r, c0, c1] = self.runs[i];
+                let cm = &mut comps[rt];
+                if !cm.used {
+                    *cm = Comp { area: 0.0, sc: 0.0, sr: 0.0, c0: c0, c1: c1, r0: r, r1: r, used: true };
+                    roots.push(rt);
+                }
+                let len = (c1 - c0 + 1) as f32;
+                cm.area += len;
+                cm.sc += len as f64 * 0.5 * (c0 + c1) as f64;
+                cm.sr += len as f64 * r as f64;
+                cm.c0 = cm.c0.min(c0);
+                cm.c1 = cm.c1.max(c1);
+                cm.r0 = cm.r0.min(r);
+                cm.r1 = cm.r1.max(r);
             }
-            let len = (c1 - c0 + 1) as f32;
-            cm.area += len;
-            cm.sc += len as f64 * 0.5 * (c0 + c1) as f64;
-            cm.sr += len as f64 * r as f64;
-            cm.c0 = cm.c0.min(c0);
-            cm.c1 = cm.c1.max(c1);
-            cm.r0 = cm.r0.min(r);
-            cm.r1 = cm.r1.max(r);
+            if pass == 1 || !self.cfg.ball_merge || roots.len() < 2 {
+                break;
+            }
+            // fragments of ONE ball (its lit side and its shaded side pass the gates separately, the holes split it further): join
+            // components whose centres are within a ball radius or so and whose union is still no bigger than a ball
+            let mut merged_any = false;
+            for a in 0..roots.len() {
+                for b in (a + 1)..roots.len() {
+                    let (ca, cb) = (comps[roots[a]], comps[roots[b]]);
+                    if find(&mut self.parent, roots[a] as u32) == find(&mut self.parent, roots[b] as u32) {
+                        continue;
+                    }
+                    let (ra_, rb_) = ((ca.r0 + ca.r1) / 2, (cb.r0 + cb.r1) / 2);
+                    let (ra, re) = (p.ball_rad_az[(ra_ as usize).min(p.gh - 1)], p.ball_rad_el[(ra_ as usize).min(p.gh - 1)]);
+                    let _ = rb_;
+                    if re <= 0.0 || ca.area < 4.0 || cb.area < 4.0 {
+                        continue;
+                    }
+                    let (u0, u1) = (ca.c0.min(cb.c0) as f32, ca.c1.max(cb.c1) as f32);
+                    let (v0, v1) = (ca.r0.min(cb.r0) as f32, ca.r1.max(cb.r1) as f32);
+                    if u1 - u0 + 1.0 <= 2.5 * ra && v1 - v0 + 1.0 <= 2.5 * re {
+                        let (x, y) = (find(&mut self.parent, roots[a] as u32), find(&mut self.parent, roots[b] as u32));
+                        self.parent[x as usize] = y;
+                        merged_any = true;
+                    }
+                }
+            }
+            if !merged_any {
+                break;
+            }
         }
         let cam = &p.cam;
         let o_f = prior.to_field(cam.pos);
@@ -627,12 +779,18 @@ impl Pipeline {
             }
             let exp_area = std::f32::consts::PI * ra * re * self.cfg.ball_hole;
             let nest = cm.area / exp_area;
-            if nest < 0.30 || nest > 7.5 {
-                continue;
-            }
             let bw = (cm.c1 - cm.c0 + 1) as f32;
             let bh = (cm.r1 - cm.r0 + 1) as f32;
-            if cm.area / (bw * bh) < 0.40 || bw > 7.5 * 2.0 * ra || bh > 7.5 * 2.0 * re {
+            if BALL_DEBUG.load(std::sync::atomic::Ordering::Relaxed) {
+                let el = p.el_of_row(rr - 0.5);
+                let az = p.az_of_col(cc - 0.5);
+                let uv = p.cam.project_dir([el.cos() * az.cos(), el.cos() * az.sin(), el.sin()]).unwrap_or((-1.0, -1.0));
+                eprintln!("  comp at px ({:.0},{:.0}) area {} exp {:.0} nest {:.2} fill {:.2} bw {} bh {} (exp rad az {:.1} el {:.1}) el {:.3}", uv.0, uv.1, cm.area, exp_area, nest, cm.area / (bw * bh), bw, bh, ra, re, el);
+            }
+            if nest < self.cfg.ball_nest_min || nest > 7.5 {
+                continue;
+            }
+            if cm.area / (bw * bh) < self.cfg.ball_fill_min || bw > 7.5 * 2.0 * ra || bh > 7.5 * 2.0 * re {
                 continue;
             }
             let k = nest.round().max(1.0) as usize;
@@ -839,6 +997,10 @@ impl Pipeline {
         let band_of = |j: usize| (((j - rtop) * nb) / (rbot - rtop + 1)).min(nb - 1);
         let mut ys: Vec<Vec<u8>> = vec![Vec::new(); nb];
         let mut cs: Vec<Vec<u8>> = vec![Vec::new(); nb];
+        // the floor model is also kept per column third: uneven light (a beam, a dim corner, vignetting) makes the mat's brightness
+        // differ across the picture, and one value per row band then calls the dim or the bright side 'not floor'
+        let seg_of = |i: usize| (i * NSEG / cw).min(NSEG - 1);
+        let mut ys2: Vec<Vec<u8>> = vec![Vec::new(); nb * NSEG];
         for j in rtop..=rbot {
             let b = band_of(j);
             let mut i = (j * 7) % 3;
@@ -847,6 +1009,7 @@ impl Pipeline {
                 if self.cls[o] & 4 != 0 && self.cls[o] & 16 == 0 && self.known[o] == 0 {
                     ys[b].push(self.cy[o]);
                     cs[b].push(self.cc[o]);
+                    ys2[b * NSEG + seg_of(i)].push(self.cy[o]);
                 }
                 i += 3;
             }
@@ -877,6 +1040,18 @@ impl Pipeline {
                 ym[b] = gy;
             }
         }
+        let mut ym2 = [0i32; NB * NSEG];
+        for b in 0..nb {
+            for s in 0..NSEG {
+                let v = &mut ys2[b * NSEG + s];
+                ym2[b * NSEG + s] = if v.len() >= 20 {
+                    let m = med(v);
+                    if (m - ym[b]).abs() > 45 { ym[b] } else { m }
+                } else {
+                    ym[b]
+                };
+            }
+        }
         self.prof[9] = tm.elapsed().as_secs_f32() * 1e6;
         let tm = Instant::now();
         let (ty, tc) = (self.cfg.floor_tol_y, self.cfg.floor_tol_c);
@@ -894,7 +1069,9 @@ impl Pipeline {
                     CLS_FLOOR // a ball: floor with something on it
                 } else if self.known[o] != 0 {
                     CLS_KNOWN
-                } else if (self.cy[o] as i32 - ym[b]).abs() <= ty && (self.cc[o] as i32) <= cm[b] + tc {
+                } else if (self.cy[o] as i32 - ym2[b * NSEG + seg_of(i)]).abs() <= ty.min((ym2[b * NSEG + seg_of(i)] * 3 / 10).max(6))
+                    && (self.cc[o] as i32) <= cm[b] + tc
+                {
                     CLS_FLOOR
                 } else {
                     CLS_NOT

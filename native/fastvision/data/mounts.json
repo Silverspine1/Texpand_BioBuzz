@@ -14,8 +14,8 @@
     165.0
    ],
    "yaw_deg": 30,
-   "pitch_down_deg": 10,
-   "roll_deg": 45
+   "pitch_down_deg": 12.7,
+   "roll_deg": -43.6
   },
   {
    "name": "FRONT",
@@ -26,7 +26,7 @@
    ],
    "yaw_deg": 210.0,
    "pitch_down_deg": 15,
-   "roll_deg": 45
+   "roll_deg": -45.0
   }
  ]
 }

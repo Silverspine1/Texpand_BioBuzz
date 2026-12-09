@@ -464,8 +464,60 @@ impl GlobalSearch {
                 }
             }
         }
-        let (_, n, pose, tipped, used) = best?;
+        let (_, mut n, mut pose, tipped, mut used) = best?;
         let st = tipped[0] as usize + 2 * tipped[1] as usize;
+        // Joint fit to as many tags as agree: the anchor chosen above only used the tags that reproject within 6 px of ONE tag's own
+        // pose, which throws away small / far / edge tags whose single-tag pose is a few inches out. Re-fit on the used set, then let
+        // every other tag back in when it reprojects within 3x the joint rms (at most 24 px), and repeat until the set stops growing.
+        // More tags in the least squares = a better pose.
+        // Greedy: the unused tag that reprojects best under the current joint pose is tried first; it stays when the refit over all
+        // tags is still tight (joint rms under JOINT_RMS_PX) and its own error is under JOINT_TAG_PX. A wrong decode misses by tens of
+        // pixels; a small tag with a few inches of single-tag range error only by a few.
+        const JOINT_TAG_PX: f64 = 18.0;
+        const JOINT_RMS_PX: f64 = 4.5;
+        let obs_of = |sel: &[bool], st: usize| -> Vec<(V3, V3)> {
+            let mut o: Vec<(V3, V3)> = Vec::new();
+            for (i, d) in dets.iter().enumerate() {
+                if sel[i] {
+                    if let Some(t) = self.sets[st].iter().find(|t| t.id == d.id) {
+                        let q = t.corners();
+                        for k in 0..4 {
+                            o.push((q[k], rays[i][k]));
+                        }
+                    }
+                }
+            }
+            o
+        };
+        pose = gn(cam, &obs_of(&used, st), pose, f).0;
+        let mut rejected = vec![false; dets.len()];
+        loop {
+            let mut cand: Option<(usize, f64)> = None;
+            for (i, d) in dets.iter().enumerate() {
+                if used[i] || rejected[i] || d.ham > 3 {
+                    continue;
+                }
+                if let Some(t) = self.sets[st].iter().find(|t| t.id == d.id) {
+                    let q = t.corners();
+                    let o: Vec<(V3, V3)> = (0..4).map(|k| (q[k], rays[i][k])).collect();
+                    let e = rms_px(cam, &pose, &o, f);
+                    if e < JOINT_TAG_PX && cand.map(|c| e < c.1).unwrap_or(true) {
+                        cand = Some((i, e));
+                    }
+                }
+            }
+            let Some((ci, _)) = cand else { break };
+            let mut trial = used.clone();
+            trial[ci] = true;
+            let (p1, rms1) = gn(cam, &obs_of(&trial, st), pose, f);
+            if rms1 < JOINT_RMS_PX {
+                used = trial;
+                pose = p1;
+                n += 1;
+            } else {
+                rejected[ci] = true;
+            }
+        }
         let mut obs: Vec<(V3, V3)> = Vec::new();
         for (i, d) in dets.iter().enumerate() {
             if used[i] {

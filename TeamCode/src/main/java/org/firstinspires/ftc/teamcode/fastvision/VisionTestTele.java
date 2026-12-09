@@ -80,7 +80,8 @@ public class VisionTestTele extends LinearOpMode {
     private String message = "";
     private int appliedFeed = -1, appliedCameras = -1, appliedCores = -1;
     private int appliedFlags = -1;
-    private int[] appliedParams = {-1, -1, -1, -1, -1, -1};
+    private int[] appliedParams = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
+    private static final int[] PARAM_IDS = {0, 1, 2, 3, 4, 5, FastVision.P_BALL_ADAPTIVE, FastVision.P_BALL_NEST_PCT, FastVision.P_BALL_FILL_PCT, FastVision.P_BALL_V_FLOOR};
     private boolean appliedTipR, appliedTipB;
     private Boolean appliedGoalBlue = null;
     private double[] appliedField = {Double.NaN, 0, 0, 0};
@@ -348,10 +349,11 @@ public class VisionTestTele extends LinearOpMode {
             appliedTipB = tb;
         }
         int[] p = {VisionConfig.BALL_H_LOW, VisionConfig.BALL_H_HIGH, VisionConfig.BALL_S_MIN, VisionConfig.BALL_V_MIN,
-                VisionConfig.ROBOT_FLOOR_TOLERANCE, usePrior() ? VisionConfig.TAG_MODE : 1};
+                VisionConfig.ROBOT_FLOOR_TOLERANCE, usePrior() ? VisionConfig.TAG_MODE : 1,
+                VisionConfig.BALL_ADAPTIVE ? 1 : 0, VisionConfig.BALL_NEST_MIN_PCT, VisionConfig.BALL_FILL_MIN_PCT, VisionConfig.BALL_V_FLOOR};
         for (int i = 0; i < p.length; i++) {
             if (p[i] != appliedParams[i]) {
-                runner.setParam(i, p[i]);
+                runner.setParam(PARAM_IDS[i], p[i]);
                 appliedParams[i] = p[i];
             }
         }

@@ -68,7 +68,12 @@ public class VisionConfig {
     public static boolean SAVE_IMAGES_NOW = false;
 
     // ---------------------------------------------------------------- ball colour (OpenCV HSV: H 0-179, S and V 0-255)
-    public static int BALL_H_LOW = 14, BALL_H_HIGH = 30, BALL_S_MIN = 145, BALL_V_MIN = 115;
+    public static int BALL_H_LOW = 14, BALL_H_HIGH = 34, BALL_S_MIN = 120, BALL_V_MIN = 115;
+    /** Lighting-adaptive balls: the brightness a ball needs is relative to the local background (BALL_V_MIN is then only the cap), so
+     *  dim corners, a dark room or a beam of light each get their own threshold. BALL_V_FLOOR = sensor noise level. NEST / FILL: the
+     *  smallest found-area over expected-area and found-area over bounding-box (percent) of a ball: perforated balls need low values. */
+    public static boolean BALL_ADAPTIVE = true;
+    public static int BALL_V_FLOOR = 24, BALL_NEST_MIN_PCT = 25, BALL_FILL_MIN_PCT = 30;
     /** Robot detection: how far from the mat colour (brightness, 0-255) still counts as floor. Raise if the mat gives false robots. */
     public static int ROBOT_FLOOR_TOLERANCE = 26;
 
