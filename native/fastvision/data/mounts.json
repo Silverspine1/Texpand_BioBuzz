@@ -10,10 +10,10 @@
    "name": "BACK",
    "pos_mm": [
     214.0,
-    -100.0,
+    100.0,
     165.0
    ],
-   "yaw_deg": 30,
+   "yaw_deg": -30,
    "pitch_down_deg": 12.7,
    "roll_deg": -43.6
   },
