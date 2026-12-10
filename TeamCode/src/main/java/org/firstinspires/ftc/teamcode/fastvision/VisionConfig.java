@@ -64,12 +64,19 @@ public class VisionConfig {
     public static double FRAME_LATENCY_MS = 60;
     /** A tag fix resets odometry only with at least this many tags agreeing, a joint fit under RESET_MAX_RMS_PX, ... */
     public static int RESET_MIN_TAGS = 2;
-    public static double RESET_MAX_RMS_PX = 6.0;
-    /** ... a frame no older than this (ms), a robot that was slower than these at the moment of the exposure (blur), ... */
-    public static double RESET_MAX_AGE_MS = 500;
-    public static double RESET_MAX_SPEED_CMPS = 50, RESET_MAX_TURN_DPS = 45;
-    /** ... and a correction that does not move the robot more than this (cm). */
-    public static double RESET_MAX_JUMP_CM = 400;
+    /** The fit's rms only says how well the (assumed) lens model matches: it GROWS with more tags. Sanity limit only. */
+    public static double RESET_MAX_RMS_PX = 10.0;
+    /** What decides: the 1-sigma position error of the fit (cm) must be under this (more tags = smaller). */
+    public static double RESET_MAX_SIGMA_CM = 8.0;
+    /** ... a frame no older than this (ms) ... */
+    public static double RESET_MAX_AGE_MS = 700;
+    /** ... not smeared: blur (px) = focal * exposure * (speed / RESET_BLUR_RANGE_CM + turn rate); a typical tag distance (cm) ... */
+    public static double RESET_MAX_BLUR_PX = 4.0, RESET_BLUR_RANGE_CM = 150;
+    /** ... and, after the first reset (which may move anywhere), a correction no larger than this (cm). */
+    public static double RESET_MAX_JUMP_CM = 250;
+    /** Each accepted fix moves the odometry this fraction of the way (averages the noise while you hold the stick); a correction bigger
+     *  than RESET_SNAP_CM, and the first one, snap the whole way. 1 = always snap. */
+    public static double RESET_BLEND = 0.5, RESET_SNAP_CM = 25;
 
     // ---------------------------------------------------------------- what is drawn / saved
     /** Draw what the robot detector decided on the camera image: PURPLE = not floor (robot), BLUE = HIVE (known), YELLOW = ball. */

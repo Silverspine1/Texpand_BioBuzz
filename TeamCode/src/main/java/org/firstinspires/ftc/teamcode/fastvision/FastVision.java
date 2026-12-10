@@ -88,6 +88,8 @@ public final class FastVision {
         public int nBalls, nRobots, nTags;
         public boolean poseValid;
         public double poseX, poseY, poseTh, poseRmsPx;
+        /** 1-sigma of the tag fix: x, y in inches, heading in radians (fit covariance scaled by the corner noise) */
+        public double poseSxIn, poseSyIn, poseSthRad;
         public int poseTags;
         public double estX, estY, estTh, estSigma, fixes;
         /** Profiler slots (us per frame; names in {@link #PROF_NAMES}; entries ending (n) are counts). */
@@ -132,6 +134,7 @@ public final class FastVision {
             totalUs = o[6]; spansUs = o[7]; gatherUs = o[8]; ballsUs = o[9]; robotsUs = o[10]; tagsUs = o[11];
             activeCells = o[12]; gridCells = o[13];
             poseX = o[16]; poseY = o[17]; poseTh = o[18]; poseRmsPx = o[19]; poseTags = (int) o[23];
+            poseSxIn = o[20]; poseSyIn = o[21]; poseSthRad = o[22];
             estX = o[24]; estY = o[25]; estTh = o[26]; estSigma = o[27]; fixes = o[28];
             tagMethod = (int) o[1560];
             nCands = (int) o[1561];
@@ -208,6 +211,7 @@ public final class FastVision {
             globalSearchUs = t.globalSearchUs;
             poseValid = t.poseValid;
             poseX = t.poseX; poseY = t.poseY; poseTh = t.poseTh; poseRmsPx = t.poseRmsPx; poseTags = t.poseTags;
+            poseSxIn = t.poseSxIn; poseSyIn = t.poseSyIn; poseSthRad = t.poseSthRad;
             estX = t.estX; estY = t.estY; estTh = t.estTh; estSigma = t.estSigma; fixes = t.fixes;
             tagsUs = t.tagsUs;
             totalUs += t.totalUs;

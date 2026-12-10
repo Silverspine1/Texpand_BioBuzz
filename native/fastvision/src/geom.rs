@@ -42,8 +42,11 @@ pub const TAG_IN: f64 = 3.25; // black-border edge
 pub const CAM_H_MIN: f64 = 4.0;
 
 // ----------------------------------------------------------------------------- lens
-/// SVPRO IMX335, 138 x 101 deg on 1280 x 960: rho = f sin(k theta) / k, k and f fitted to the two quoted FOVs (ASSUMED
-/// distortion; calibrate with a checkerboard before trusting the periphery).
+/// SVPRO 5MP IMX335 USB module, M12 fisheye lens 'L170' (Amazon B0FR92LVJW: HFOV 138, VFOV 101, about 170 diagonal, f 1.8 mm), used at 1280 x 960.
+/// rho = f sin(k theta) / k with k -> 0 is the EQUIDISTANT fisheye rho = f theta. f = 538 px reproduces all three quoted fields of view
+/// (H 138.2, V 102.8, D 171.4 deg; the earlier k = 0.463 model matched H and V but gave 178.6 diagonal) and, fitted to ball sizes and
+/// tags of real stills, gives the true camera height (166 mm vs 165). No distortion table is published for this lens: a checkerboard
+/// calibration (OpenCV fisheye) would replace it.
 #[derive(Clone, Copy, Debug)]
 pub struct Lens {
     pub w: usize,
@@ -54,7 +57,7 @@ pub struct Lens {
 
 impl Lens {
     pub fn new(w: usize, h: usize) -> Lens {
-        Lens { w, h, k: 0.463, f: 560.0 * w as f64 / 1280.0 }
+        Lens { w, h, k: 0.001, f: 538.0 * w as f64 / 1280.0 }
     }
     #[inline]
     pub fn rho(&self, th: f64) -> f64 {
