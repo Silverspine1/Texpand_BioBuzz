@@ -130,6 +130,7 @@ public class CompetitionTele extends OpModeEX {
             feedBalls(vr);
             if (gamepad1.left_stick_y < -CompetitionTuning.RESET_STICK) {
                 resetStatus = rig.reset.apply(vr, (x, y, h) -> odometry.setPose(x, y, h), System.nanoTime());
+                gamepad1.rumble(500);
                 if (rig.reset.lastApplied) rig.resetLocalizer(odometry.X(), odometry.Y(), odometry.Heading());
             } else {
                 resetStatus = rig.reset.gateText(vr, System.nanoTime());
