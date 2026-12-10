@@ -3,8 +3,8 @@
  "height": 960,
  "hfov_deg": 138.0,
  "vfov_deg": 101.0,
- "lens_k": 0.463,
- "f_px": 560.0,
+ "lens_k": 0.001,
+ "f_px": 538.0,
  "mounts": [
   {
    "name": "BACK",
@@ -14,8 +14,8 @@
     165.0
    ],
    "yaw_deg": -30,
-   "pitch_down_deg": 12.7,
-   "roll_deg": -43.6
+   "pitch_down_deg": 13.0,
+   "roll_deg": -42.5
   },
   {
    "name": "FRONT",
