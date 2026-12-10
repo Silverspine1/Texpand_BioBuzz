@@ -27,7 +27,7 @@ public final class VisionReset {
     public static final class Gate {
         public boolean ok;
         public String why = "";
-        public double ageMs, speedCmS, turnDps;
+        public double ageMs, speedCmS, turnDps, blurPx, sigmaCm;
         public int tags;
         public double rmsPx;
         /** corrected pose now {X, Y, heading}, valid when ok */
@@ -39,7 +39,11 @@ public final class VisionReset {
         public long frameNanos;
     }
 
+    /** focal length in pixels of the assumed lens (Rust Lens f at 1280 wide) */
+    private static final double FOCAL_PX = 560.0;
     public final PoseHistory history;
+    /** how often each gate blocked, for the telemetry */
+    public final java.util.LinkedHashMap<String, Integer> blocked = new java.util.LinkedHashMap<>();
     private long lastUsedFrame = Long.MIN_VALUE;
     public String lastStatus = "no vision fix yet";
     public boolean lastApplied;
@@ -79,7 +83,12 @@ public final class VisionReset {
             return g;
         }
         if (r.poseRmsPx > VisionConfig.RESET_MAX_RMS_PX) {
-            g.why = String.format(Locale.US, "fit %.1f px > RESET_MAX_RMS_PX %.1f", r.poseRmsPx, VisionConfig.RESET_MAX_RMS_PX);
+            g.why = String.format(Locale.US, "fit residual %.1f px over the sanity limit RESET_MAX_RMS_PX %.1f (tags disagree)", r.poseRmsPx, VisionConfig.RESET_MAX_RMS_PX);
+            return g;
+        }
+        g.sigmaCm = Math.max(r.poseSxIn, r.poseSyIn) * 2.54;
+        if (g.sigmaCm > VisionConfig.RESET_MAX_SIGMA_CM) {
+            g.why = String.format(Locale.US, "position uncertainty %.1f cm > RESET_MAX_SIGMA_CM %.1f (%d tags)", g.sigmaCm, VisionConfig.RESET_MAX_SIGMA_CM, r.poseTags);
             return g;
         }
         long fn = r.frameNanos;
@@ -99,12 +108,11 @@ public final class VisionReset {
             g.speedCmS = mo[0];
             g.turnDps = mo[1];
         }
-        if (g.speedCmS > VisionConfig.RESET_MAX_SPEED_CMPS) {
-            g.why = String.format(Locale.US, "moving %.0f cm/s at the frame (limit %.0f): blur", g.speedCmS, VisionConfig.RESET_MAX_SPEED_CMPS);
-            return g;
-        }
-        if (g.turnDps > VisionConfig.RESET_MAX_TURN_DPS) {
-            g.why = String.format(Locale.US, "turning %.0f deg/s at the frame (limit %.0f): blur", g.turnDps, VisionConfig.RESET_MAX_TURN_DPS);
+        // smear of a tag in the picture during the exposure: sideways motion over the range plus the turn, times the focal length
+        double expS = (VisionConfig.EXPOSURE_AUTO ? 20.0 : VisionConfig.EXPOSURE_MS) * 1e-3;
+        g.blurPx = FOCAL_PX * expS * (g.speedCmS / Math.max(30.0, VisionConfig.RESET_BLUR_RANGE_CM) + Math.toRadians(g.turnDps));
+        if (g.blurPx > VisionConfig.RESET_MAX_BLUR_PX) {
+            g.why = String.format(Locale.US, "motion blur ~%.1f px (limit %.1f): %.0f cm/s, %.0f deg/s at the frame", g.blurPx, VisionConfig.RESET_MAX_BLUR_PX, g.speedCmS, g.turnDps);
             return g;
         }
         if (fn == lastUsedFrame) {
@@ -116,7 +124,7 @@ public final class VisionReset {
         g.corrected = compose(fix, fa, now);
         g.jumpCm = Math.hypot(g.corrected[0] - now[0], g.corrected[1] - now[1]);
         g.jumpDeg = TeamFrame.wrap180(g.corrected[2] - now[2]);
-        if (g.jumpCm > VisionConfig.RESET_MAX_JUMP_CM) {
+        if (applied > 0 && g.jumpCm > VisionConfig.RESET_MAX_JUMP_CM) {
             g.why = String.format(Locale.US, "would move the robot %.0f cm (limit RESET_MAX_JUMP_CM %.0f)", g.jumpCm, VisionConfig.RESET_MAX_JUMP_CM);
             return g;
         }
@@ -130,24 +138,38 @@ public final class VisionReset {
         Gate g = evaluate(r, nowNanos);
         lastApplied = false;
         if (!g.ok) {
+            String key = g.why.length() > 30 ? g.why.substring(0, 30) : g.why;
+            blocked.merge(key, 1, Integer::sum);
             lastStatus = "not applied: " + g.why;
             return lastStatus;
         }
-        sink.setPose(g.corrected[0], g.corrected[1], g.corrected[2]);
+        double[] now = history.at(nowNanos);
+        double a = (g.jumpCm > VisionConfig.RESET_SNAP_CM || applied == 0) ? 1.0 : Math.max(0.05, Math.min(1.0, VisionConfig.RESET_BLEND));
+        double[] to = {now[0] + a * (g.corrected[0] - now[0]), now[1] + a * (g.corrected[1] - now[1]), TeamFrame.norm360(now[2] + a * g.jumpDeg)};
+        sink.setPose(to[0], to[1], to[2]);
         lastUsedFrame = g.frameNanos;
         lastApplied = true;
         applied++;
-        lastStatus = String.format(Locale.US, "APPLIED: X %.0f, Y %.0f, heading %.0f (moved %.1f cm, %.1f deg; %d tags, %.1f px, frame %.0f ms old)",
-                g.corrected[0], g.corrected[1], g.corrected[2], g.jumpCm, g.jumpDeg, g.tags, g.rmsPx, g.ageMs);
+        lastStatus = String.format(Locale.US, "APPLIED x%.2f: X %.0f, Y %.0f, heading %.0f (fix off by %.1f cm, %.1f deg; %d tags, +-%.1f cm, %.1f px, blur %.1f px, frame %.0f ms old)",
+                a, to[0], to[1], to[2], g.jumpCm, g.jumpDeg, g.tags, g.sigmaCm, g.rmsPx, g.blurPx, g.ageMs);
         return lastStatus;
+    }
+
+    /** The reasons frames were blocked so far, most common first, for the telemetry. */
+    public String blockedSummary() {
+        if (blocked.isEmpty()) return "none blocked so far";
+        StringBuilder sb = new StringBuilder();
+        blocked.entrySet().stream().sorted((x, y) -> y.getValue() - x.getValue()).limit(4)
+                .forEach(e -> sb.append(e.getValue()).append("x ").append(e.getKey()).append("; "));
+        return sb.toString();
     }
 
     /** One line for the telemetry about the newest frame: would it pass, and why not. */
     public String gateText(FastVision.Result r, long nowNanos) {
         Gate g = evaluate(r, nowNanos);
         if (g.ok) {
-            return String.format(Locale.US, "reset READY (frame %.0f ms old, %d tags, %.1f px, moving %.0f cm/s %.0f deg/s, would move %.1f cm)",
-                    g.ageMs, g.tags, g.rmsPx, g.speedCmS, g.turnDps, g.jumpCm);
+            return String.format(Locale.US, "reset READY (frame %.0f ms old, %d tags, +-%.1f cm, moving %.0f cm/s %.0f deg/s, would move %.1f cm)",
+                    g.ageMs, g.tags, g.sigmaCm, g.speedCmS, g.turnDps, g.jumpCm);
         }
         return String.format(Locale.US, "reset blocked: %s", g.why);
     }

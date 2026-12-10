@@ -241,6 +241,7 @@ public class CompetitionTele extends OpModeEX {
                 + " (D-pad up/down)   hood trim " + f("%+.2f deg", ShotControlTuning.hoodTrimDeg) + " (D-pad right/left)   flower " + (IntakeHardware.Flower ? "UP" : "DOWN") + " (B)");
         put("VISION", visionError.isEmpty() ? (rig == null ? "off" : rig.status) : visionError);
         put("TAG RESET", resetStatus);
+        put("reset blocked by", rig.reset.blockedSummary());
         put("COLLECT", collecting ? "CHASING   " + vision.ballsTaken() + " taken" : vision.state() == VisionSubsystem.State.DONE ? "done: " + vision.doneReason + " (release the stick button)" : "hold LEFT STICK BUTTON");
         if (vision.map() != null) put("BALL MAP", vision.map().size() + " balls remembered");
         put("battery", f("%.2f V", shooterController.batteryVolts));

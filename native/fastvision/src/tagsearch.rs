@@ -640,8 +640,8 @@ impl GlobalSearch {
         // Greedy: the unused tag that reprojects best under the current joint pose is tried first; it stays when the refit over all
         // tags is still tight (joint rms under JOINT_RMS_PX) and its own error is under JOINT_TAG_PX. A wrong decode misses by tens of
         // pixels; a small tag with a few inches of single-tag range error only by a few.
-        const JOINT_TAG_PX: f64 = 18.0;
-        const JOINT_RMS_PX: f64 = 4.5;
+        const JOINT_TAG_PX: f64 = 22.0;
+        const JOINT_RMS_PX: f64 = 6.0;
         let obs_of = |sel: &[bool], st: usize| -> Vec<(V3, V3)> {
             let mut o: Vec<(V3, V3)> = Vec::new();
             for (i, d) in dets.iter().enumerate() {
@@ -695,7 +695,8 @@ impl GlobalSearch {
             }
         }
         let (p, rms) = gn(cam, &obs, pose, f);
-        if rms > 5.0 {
+        // the rms is the model mismatch (an assumed lens), not the pose error: more tags give a larger rms and a better pose
+        if rms > 8.0 {
             return None;
         }
         let sig = 0.8 / f;
