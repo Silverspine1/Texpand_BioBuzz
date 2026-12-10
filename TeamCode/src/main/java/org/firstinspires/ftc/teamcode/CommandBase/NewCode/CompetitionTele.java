@@ -121,6 +121,7 @@ public class CompetitionTele extends OpModeEX {
     public void loopEX() {
         final ReducedShotController r = shooterController.reduced;
         final double now = shooterController.reducedSeconds();
+        IntakeHardware.shooterRPM = shooterController.RPM;
 
         // ---- vision: record the odometry, feed the ball map, tag reset ----
         FastVision.Result vr = null;

@@ -133,6 +133,8 @@ public class ShotTuner extends OpModeEX {
     public void loopEX() {
         final ReducedShotController r = shooterController.reduced;
         final double now = shooterController.reducedSeconds();
+        IntakeHardware.shooterRPM = shooterController.RPM;
+
 
         // ---- flywheel scale / direction test: gamepad2 RIGHT TRIGGER = that much power, targeting off while held ----
         double trig = gamepad2.right_trigger;
