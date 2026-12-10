@@ -101,7 +101,7 @@ pub struct VisionSystem {
     pipes: Vec<Mutex<Pipeline>>,
     tagfs: Vec<Mutex<TagFinder>>,
     globals: Vec<Mutex<GlobalSearch>>,
-    cams: Vec<Cam>,
+    cams: Vec<std::sync::RwLock<Cam>>,
     loc: Mutex<Localizer>,
     tipped: Mutex<[bool; 2]>,
     last_t: Mutex<Option<f64>>,
@@ -128,7 +128,7 @@ impl VisionSystem {
             pipes,
             tagfs,
             globals,
-            cams,
+            cams: cams.into_iter().map(std::sync::RwLock::new).collect(),
             loc: Mutex::new(Localizer::new()),
             tipped: Mutex::new([false, false]),
             last_t: Mutex::new(None),
@@ -182,8 +182,29 @@ impl VisionSystem {
         *lock(&self.est)
     }
 
+    /// Replace a camera's mount (position mm in the robot frame, yaw / pitch down / roll deg, lens focal length in pixels at 1280 wide;
+    /// f_px <= 0 keeps the lens): every per-camera model is rebuilt, so call it when a value changes, not every frame.
+    pub fn set_mount(&self, cam: usize, pos_mm: [f64; 3], yaw_deg: f64, pitch_deg: f64, roll_deg: f64, f_px: f64) {
+        if cam >= self.cams.len() {
+            return;
+        }
+        let mut lens = self.cams[cam].read().unwrap().lens;
+        if f_px > 1.0 {
+            lens.f = f_px * lens.w as f64 / 1280.0;
+        }
+        let name = MOUNTS[cam].name;
+        let c = Cam::new(name, lens, pos_mm, yaw_deg, pitch_deg, roll_deg);
+        let cfg = lock(&self.cfg).clone();
+        let sm = MOUNTS[cam].selfmask;
+        *lock(&self.pipes[cam]) = Pipeline::new(&c, sm, cfg);
+        *lock(&self.tagfs[cam]) = TagFinder::new(&c);
+        *lock(&self.globals[cam]) = GlobalSearch::new(&c, sm);
+        *lock(&self.goal_dets[cam]) = GoalDetector::new(&c, sm);
+        *self.cams[cam].write().unwrap() = c;
+    }
+
     pub fn cam(&self, cam: usize) -> Cam {
-        self.cams[cam].clone()
+        self.cams[cam].read().unwrap().clone()
     }
 
     /// Run a closure on a camera's pipeline (debug views).
@@ -289,7 +310,7 @@ impl VisionSystem {
             let mut tf = lock(&self.tagfs[cam]);
             tf.sigma_in = pr.sigma;
             tf.no_backoff = cfg.tag_no_backoff;
-            let (tg, ps) = tf.run::<B>(&self.cams[cam], px, stride, pr.prior, tipped);
+            let (tg, ps) = tf.run::<B>(&self.cams[cam].read().unwrap(), px, stride, pr.prior, tipped);
             prof = tf.prof;
             if ps.is_some() {
                 method = 1;
@@ -301,7 +322,7 @@ impl VisionSystem {
         let want_global = cfg.tag_mode == 1 || (cfg.tag_mode == 0 && (!pr.valid || (pose.is_none() && since_fix > 1.0)));
         if want_global && (cfg.tag_mode == 1 || t - lock(&self.last_global_t)[cam] >= 0.12) {
             lock(&self.last_global_t)[cam] = t;
-            let g = lock(&self.globals[cam]).run::<B>(&self.cams[cam], px, stride);
+            let g = lock(&self.globals[cam]).run::<B>(&self.cams[cam].read().unwrap(), px, stride);
             global_us = g.us;
             res.tag_blobs = g.blobs;
             res.cands = g.cands;
@@ -319,7 +340,7 @@ impl VisionSystem {
             if let Some(p) = &pose {
                 let gs = lock(&self.globals[cam]);
                 for d in tags.iter_mut() {
-                    if let Some(sp) = gs.single_pose(&self.cams[cam], d, tipped, Some([p.x, p.y, p.th])) {
+                    if let Some(sp) = gs.single_pose(&self.cams[cam].read().unwrap(), d, tipped, Some([p.x, p.y, p.th])) {
                         d.pose = [sp[0] as f32, sp[1] as f32, sp[2] as f32, sp[3] as f32];
                         d.pose_ok = true;
                     }
