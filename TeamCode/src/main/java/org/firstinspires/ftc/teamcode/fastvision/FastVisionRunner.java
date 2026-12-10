@@ -134,6 +134,19 @@ public final class FastVisionRunner {
         tagsJob = (flags & FastVision.TAGS) != 0;   // without a pose prior the tags are searched in the whole picture
     }
 
+    private final double[] appliedMount = new double[7];
+    private boolean mountApplied;
+
+    /** Pushes VisionConfig.CAM_* / LENS_F_PX to the native models of camera 0 when any of them changed (rebuilds them: ~0.1 s once). */
+    public void syncMount() {
+        double[] m = {VisionConfig.CAM_X_MM, VisionConfig.CAM_Y_MM, VisionConfig.CAM_Z_MM, VisionConfig.CAM_YAW_DEG, VisionConfig.CAM_PITCH_DEG,
+                VisionConfig.CAM_ROLL_DEG, VisionConfig.LENS_F_PX};
+        if (mountApplied && java.util.Arrays.equals(m, appliedMount)) return;
+        FastVision.setMount(handle, 0, m[0], m[1], m[2], m[3], m[4], m[5], m[6]);
+        System.arraycopy(m, 0, appliedMount, 0, 7);
+        mountApplied = true;
+    }
+
     public void setField(double x0, double x1, double y0, double y1) {
         FastVision.setField(handle, x0, x1, y0, y1);
     }
@@ -270,6 +283,7 @@ public final class FastVisionRunner {
      * taken to have been exposed VisionConfig.FRAME_LATENCY_MS before it arrived.
      */
     public void submit(int cam, Mat frame, double tSec, boolean realClock) {
+        syncMount();
         CamStats st = stats[cam];
         if (frame.cols() != w || frame.rows() != h) {
             st.badSize++;

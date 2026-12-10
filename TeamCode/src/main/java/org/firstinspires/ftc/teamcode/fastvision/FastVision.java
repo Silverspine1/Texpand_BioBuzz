@@ -55,6 +55,9 @@ public final class FastVision {
     public static native int setParam(long handle, int id, double value);
 
     /** The field that exists, inches (x0 x1 y0 y1): a partial field has a wall along one side. */
+    /** Camera mount (mm in the robot frame x forward / y left / z up, degrees) and lens focal length in px at 1280 wide (0 = keep). */
+    public static native int setMount(long handle, int cam, double x, double y, double z, double yaw, double pitch, double roll, double fPx);
+
     public static native int setField(long handle, double x0, double x1, double y0, double y1);
 
     /**

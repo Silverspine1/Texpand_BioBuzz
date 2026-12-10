@@ -59,6 +59,15 @@ public class VisionConfig {
     /** Partial field: true = the wall is on the LOW-Y side of the truss (the field extends toward higher Y = toward blue), false = mirrored. */
     public static boolean PARTIAL_WALL_ON_LOW_Y = true;
 
+    // ---------------------------------------------------------------- camera mount (live: edit in the Dashboard, applies within a frame)
+    /** Where the camera really is, in the ROBOT frame: x forward, y LEFT, z up (mm); yaw + = turned toward the robot's left; pitch = down;
+     *  roll + = picture turned clockwise seen from behind the camera. Defaults: the camera on the FRONT-LEFT corner, aimed 30 deg toward the
+     *  middle (yaw -30). A wrong value here shifts / turns the robot position the tags give. LENS_F_PX = lens focal length in pixels at 1280
+     *  wide (equidistant fisheye, 538 from the quoted FOVs). Only camera 0 (the one on the robot) is applied. */
+    public static double CAM_X_MM = 214, CAM_Y_MM = 100, CAM_Z_MM = 165;
+    public static double CAM_YAW_DEG = -30, CAM_PITCH_DEG = 13.0, CAM_ROLL_DEG = -42.5;
+    public static double LENS_F_PX = 538;
+
     // ---------------------------------------------------------------- timestamped pose reset (VisionReset)
     /** Frames whose camera capture time is not known are treated as exposed this long before they arrived (ms). */
     public static double FRAME_LATENCY_MS = 60;

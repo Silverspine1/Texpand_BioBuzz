@@ -142,6 +142,20 @@ pub unsafe extern "C" fn Java_org_firstinspires_ftc_teamcode_fastvision_FastVisi
     0
 }
 
+/// A camera's mount: position mm (robot frame, x forward, y left, z up), yaw deg (+ toward the robot's left), pitch down deg, roll deg
+/// (+ = image turned clockwise seen from behind the camera), and the lens focal length in pixels at 1280 wide (<= 0 keeps it).
+#[no_mangle]
+pub unsafe extern "C" fn Java_org_firstinspires_ftc_teamcode_fastvision_FastVision_setMount(
+    _e: Env, _c: Cls, handle: i64, cam: i32, x: f64, y: f64, z: f64, yaw: f64, pitch: f64, roll: f64, f_px: f64,
+) -> i32 {
+    if handle == 0 || cam < 0 || cam > 1 || !(z > 20.0 && z < 600.0) || !(pitch > -30.0 && pitch < 90.0) {
+        return -1;
+    }
+    let h = &*(handle as *const Handle);
+    h.sys.set_mount(cam as usize, [x, y, z], yaw, pitch, roll, f_px);
+    0
+}
+
 /// What the robot detector decided for every lattice cell of the last frame of `cam`: out[0] = cell size in source pixels, then
 /// (u, v, class) per cell: 1 floor, 2 NOT floor (the purple robot mask), 3 known element, 4 ball. Returns the cell count.
 #[no_mangle]
