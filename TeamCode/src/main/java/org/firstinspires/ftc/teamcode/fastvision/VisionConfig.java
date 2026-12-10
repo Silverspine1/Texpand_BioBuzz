@@ -14,7 +14,7 @@ public class VisionConfig {
     /** 0 = ALL (balls + robots + AprilTags), 1 = BALLS, 2 = ROBOTS, 3 = APRILTAGS */
     public static int MODE = 0;
     /** Cores (worker threads) used by the vision, 1-3. The RC app and your loop keep the rest. */
-    public static int CORES = 2;
+    public static int CORES = 1;
     /** Cameras on the robot: 0 = BACK only (the current robot), 1 = FRONT only, 2 = BOTH. */
     public static int CAMERAS = 0;
     /** Show the per-stage timing, cells read, dropped frames, camera state. */
@@ -65,7 +65,7 @@ public class VisionConfig {
      *  middle (yaw -30). A wrong value here shifts / turns the robot position the tags give. LENS_F_PX = lens focal length in pixels at 1280
      *  wide (equidistant fisheye, 538 from the quoted FOVs). Only camera 0 (the one on the robot) is applied. */
     public static double CAM_X_MM = 214, CAM_Y_MM = 100, CAM_Z_MM = 165;
-    public static double CAM_YAW_DEG = -30, CAM_PITCH_DEG = 13.0, CAM_ROLL_DEG = -42.5;
+    public static double CAM_YAW_DEG = -30, CAM_PITCH_DEG = 13.3, CAM_ROLL_DEG = -46.4;
     public static double LENS_F_PX = 538;
 
     // ---------------------------------------------------------------- timestamped pose reset (VisionReset)
@@ -119,7 +119,7 @@ public class VisionConfig {
      * Too short gives the dark picture. The supported range is shown in the telemetry (EXTRA_TELEMETRY).
      */
     public static boolean EXPOSURE_AUTO = false;
-    public static double EXPOSURE_MS = 20, GAIN = 100;
+    public static double EXPOSURE_MS = 80, GAIN = 95;
     /** Capture size. The mounts were designed for 1280 x 960 (4:3); smaller 4:3 sizes work but see less far. */
     public static int CAPTURE_WIDTH = 1280, CAPTURE_HEIGHT = 960;
 }
