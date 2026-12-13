@@ -205,6 +205,7 @@ public class CompetitionTele extends OpModeEX {
         if (!lastGamepad1.start && currentGamepad1.start) status = ShotControlTuning.saveAll();
 
         telemetryBlock(r, now, applicable, collecting);
+        telemetry.addData( "Balls he got", IntakeHardware.Count);
     }
 
     private static double clamp(double v, double lo, double hi) {
