@@ -53,6 +53,7 @@ public class CompetitionTele extends OpModeEX {
     private boolean collectHeld;
     private boolean initAllianceLatch, initSideLatch;
     private String status = "";
+    private boolean resetDoneThisHold;
     private String resetStatus = "hold the LEFT STICK up to reset the pose from the tags";
 
     private static String f(String fmt, Object... a) {
@@ -126,14 +127,20 @@ public class CompetitionTele extends OpModeEX {
         // ---- vision: record the odometry, feed the ball map, tag reset ----
         FastVision.Result vr = null;
         if (rig != null) {
-            rig.update(odometry.X(), odometry.Y(), odometry.Heading());
+            boolean held = gamepad1.left_stick_y < -CompetitionTuning.RESET_STICK;
+            if (!held) resetDoneThisHold = false;
+            boolean pending = held && !resetDoneThisHold;
+            rig.update(odometry.X(), odometry.Y(), odometry.Heading(), pending);
             vr = rig.latest();
             feedBalls(vr);
-            if (gamepad1.left_stick_y < -CompetitionTuning.RESET_STICK) {
+            if (pending) {
                 resetStatus = rig.reset.apply(vr, (x, y, h) -> odometry.setPose(x, y, h), System.nanoTime());
-                gamepad1.rumble(500);
-                if (rig.reset.lastApplied) rig.resetLocalizer(odometry.X(), odometry.Y(), odometry.Heading());
-            } else {
+                if (rig.reset.lastApplied) {
+                    resetDoneThisHold = true;
+                    rig.resetLocalizer(odometry.X(), odometry.Y(), odometry.Heading());
+                    gamepad1.rumble(500);
+                }
+            } else if (!held) {
                 resetStatus = rig.reset.gateText(vr, System.nanoTime());
             }
         }
@@ -243,7 +250,7 @@ public class CompetitionTele extends OpModeEX {
                 + " (D-pad up/down)   hood trim " + f("%+.2f deg", ShotControlTuning.hoodTrimDeg) + " (D-pad right/left)   flower " + (IntakeHardware.Flower ? "UP" : "DOWN") + " (B)");
         put("VISION", visionError.isEmpty() ? (rig == null ? "off" : rig.status) : visionError);
         put("TAG RESET", resetStatus);
-        put("reset blocked by", rig.reset.blockedSummary());
+        if (rig != null) put("reset blocked by", rig.reset.blockedSummary());
         put("COLLECT", collecting ? "CHASING   " + vision.ballsTaken() + " taken" : vision.state() == VisionSubsystem.State.DONE ? "done: " + vision.doneReason + " (release the stick button)" : "hold LEFT STICK BUTTON");
         if (vision.map() != null) put("BALL MAP", vision.map().size() + " balls remembered");
         put("battery", f("%.2f V", shooterController.batteryVolts));

@@ -48,7 +48,7 @@ final class LiveCameras {
             try {
                 VisionPortal.Builder b = new VisionPortal.Builder()
                         .setCamera(hw.get(WebcamName.class, name))
-                        .setCameraResolution(new Size(VisionConfig.CAPTURE_WIDTH, VisionConfig.CAPTURE_HEIGHT))
+                        .setCameraResolution(new Size(runner.w, runner.h))
                         .setStreamFormat(VisionPortal.StreamFormat.MJPEG)
                         .addProcessor(new Proc(cam));
                 if (ids != null) b.setLiveViewContainerId(ids[k++]);

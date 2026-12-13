@@ -49,7 +49,14 @@ public final class VisionReset {
     public boolean lastApplied;
     public int applied;
 
+    private final double pixelScale;
+
     public VisionReset(PoseHistory history) {
+        this(history, 1280);
+    }
+
+    VisionReset(PoseHistory history, int width) {
+        pixelScale = width / 1280.0;
         this.history = history;
     }
 
@@ -82,8 +89,10 @@ public final class VisionReset {
             g.why = String.format(Locale.US, "%d tag(s) < RESET_MIN_TAGS %d", r.poseTags, VisionConfig.RESET_MIN_TAGS);
             return g;
         }
-        if (r.poseRmsPx > VisionConfig.RESET_MAX_RMS_PX) {
-            g.why = String.format(Locale.US, "fit residual %.1f px over the sanity limit RESET_MAX_RMS_PX %.1f (tags disagree)", r.poseRmsPx, VisionConfig.RESET_MAX_RMS_PX);
+        // Keep the same angular tolerance when the same 4:3 view has more pixels.
+        double rmsLimit = VisionConfig.RESET_MAX_RMS_PX * pixelScale;
+        if (r.poseRmsPx > rmsLimit) {
+            g.why = String.format(Locale.US, "fit residual %.1f px over the sanity limit RESET_MAX_RMS_PX %.1f (tags disagree)", r.poseRmsPx, rmsLimit);
             return g;
         }
         g.sigmaCm = Math.max(r.poseSxIn, r.poseSyIn) * 2.54;
@@ -110,9 +119,10 @@ public final class VisionReset {
         }
         // smear of a tag in the picture during the exposure: sideways motion over the range plus the turn, times the focal length
         double expS = (VisionConfig.EXPOSURE_AUTO ? 20.0 : VisionConfig.EXPOSURE_MS) * 1e-3;
-        g.blurPx = FOCAL_PX * expS * (g.speedCmS / Math.max(30.0, VisionConfig.RESET_BLUR_RANGE_CM) + Math.toRadians(g.turnDps));
-        if (g.blurPx > VisionConfig.RESET_MAX_BLUR_PX) {
-            g.why = String.format(Locale.US, "motion blur ~%.1f px (limit %.1f): %.0f cm/s, %.0f deg/s at the frame", g.blurPx, VisionConfig.RESET_MAX_BLUR_PX, g.speedCmS, g.turnDps);
+        g.blurPx = FOCAL_PX * pixelScale * expS * (g.speedCmS / Math.max(30.0, VisionConfig.RESET_BLUR_RANGE_CM) + Math.toRadians(g.turnDps));
+        double blurLimit = VisionConfig.RESET_MAX_BLUR_PX * pixelScale;
+        if (g.blurPx > blurLimit) {
+            g.why = String.format(Locale.US, "motion blur ~%.1f px (limit %.1f): %.0f cm/s, %.0f deg/s at the frame", g.blurPx, blurLimit, g.speedCmS, g.turnDps);
             return g;
         }
         if (fn == lastUsedFrame) {

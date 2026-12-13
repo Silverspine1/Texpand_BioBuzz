@@ -13,7 +13,7 @@ import com.qualcomm.robotcore.hardware.HardwareMap;
 public final class VisionRig {
     public final FastVisionRunner runner;
     public final PoseHistory history = new PoseHistory();
-    public final VisionReset reset = new VisionReset(history);
+    public final VisionReset reset;
     private final LiveCameras live;
     private int[] applied = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
     private static final int[] PARAM_IDS = {0, 1, 2, 3, 4, 5, FastVision.P_BALL_ADAPTIVE, FastVision.P_BALL_NEST_PCT, FastVision.P_BALL_FILL_PCT, FastVision.P_BALL_V_FLOOR};
@@ -23,7 +23,9 @@ public final class VisionRig {
 
     /** Throws when libfastvision.so cannot load (the caller keeps running without vision). */
     public VisionRig() {
-        runner = new FastVisionRunner(VisionConfig.CAPTURE_WIDTH, VisionConfig.CAPTURE_HEIGHT);
+        boolean high = VisionConfig.HIGH_RES_RIG;
+        runner = new FastVisionRunner(high ? 2592 : VisionConfig.CAPTURE_WIDTH, high ? 1944 : VisionConfig.CAPTURE_HEIGHT);
+        reset = new VisionReset(history, runner.w);
         runner.setPriorProvider(n -> {
             double[] t = history.at(n);
             return t == null ? null : TeamFrame.poseToRust(t[0], t[1], t[2]);
@@ -43,24 +45,29 @@ public final class VisionRig {
 
     /** Every loop with the odometry in the TEAM frame (X cm, Y cm, heading deg). */
     public void update(double xCm, double yCm, double headingDeg) {
+        update(xCm, yCm, headingDeg, false);
+    }
+
+    /** Search beyond the odometry prediction while the driver needs a fix. */
+    public void update(double xCm, double yCm, double headingDeg, boolean resetPending) {
         history.record(System.nanoTime(), xCm, yCm, headingDeg);
         double[] rp = TeamFrame.poseToRust(xCm, yCm, headingDeg);
         runner.setOdometry(rp[0], rp[1], rp[2]);
         live.update();
-        push();
+        push(resetPending);
         FastVision.Result r = runner.latest(0);
-        status = r == null ? "waiting for frames: " + live.status[0]
+        status = runner.w + "x" + runner.h + " " + (r == null ? "waiting for frames: " + live.status[0]
                 : String.format(java.util.Locale.US, "%s, %.0f fps, %d balls, %d tags%s", live.status[0], runner.stats[0].visionFps.get(), r.nBalls, r.nTags,
-                r.poseValid ? " (tag fix: " + r.poseTags + ")" : "");
+                r.poseValid ? " (tag fix: " + r.poseTags + ")" : ""));
     }
 
-    private void push() {
+    private void push(boolean resetPending) {
         if (!configured) {
             runner.configure(FastVision.BALLS | FastVision.TAGS, false, false);
             configured = true;
         }
         int[] p = {VisionConfig.BALL_H_LOW, VisionConfig.BALL_H_HIGH, VisionConfig.BALL_S_MIN, VisionConfig.BALL_V_MIN,
-                VisionConfig.ROBOT_FLOOR_TOLERANCE, VisionConfig.TAG_MODE,
+                VisionConfig.ROBOT_FLOOR_TOLERANCE, resetPending ? 1 : VisionConfig.TAG_MODE,
                 VisionConfig.BALL_ADAPTIVE ? 1 : 0, VisionConfig.BALL_NEST_MIN_PCT, VisionConfig.BALL_FILL_MIN_PCT, VisionConfig.BALL_V_FLOOR};
         for (int i = 0; i < p.length; i++) {
             if (p[i] != applied[i]) {

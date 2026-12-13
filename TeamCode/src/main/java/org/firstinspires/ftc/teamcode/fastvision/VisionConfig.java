@@ -76,7 +76,7 @@ public class VisionConfig {
     /** The fit's rms only says how well the (assumed) lens model matches: it GROWS with more tags. Sanity limit only. */
     public static double RESET_MAX_RMS_PX = 10.0;
     /** What decides: the 1-sigma position error of the fit (cm) must be under this (more tags = smaller). */
-    public static double RESET_MAX_SIGMA_CM = 8.0;
+    public static double RESET_MAX_SIGMA_CM = 15.0;
     /** ... a frame no older than this (ms) ... */
     public static double RESET_MAX_AGE_MS = 700;
     /** ... not smeared: blur (px) = focal * exposure * (speed / RESET_BLUR_RANGE_CM + turn rate); a typical tag distance (cm) ... */
@@ -120,6 +120,8 @@ public class VisionConfig {
      */
     public static boolean EXPOSURE_AUTO = false;
     public static double EXPOSURE_MS = 20, GAIN = 100;
+    /** Opt in before VisionRig starts. SVPRO IMX335 full stream, check Hub FPS and frame age before competition. */
+    public static boolean HIGH_RES_RIG = false;
     /** Capture size. The mounts were designed for 1280 x 960 (4:3); smaller 4:3 sizes work but see less far. */
     public static int CAPTURE_WIDTH = 1280, CAPTURE_HEIGHT = 960;
 }
