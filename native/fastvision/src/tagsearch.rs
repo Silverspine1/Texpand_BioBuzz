@@ -106,7 +106,7 @@ impl GlobalSearch {
         }
     }
 
-    /// `hint`: the HIVE states tried first (all four combinations are tried anyway).
+    /// Search without an odometry prior, trying all four HIVE states.
     pub fn run<const B: usize>(&mut self, cam: &Cam, px: &[u8], stride: usize) -> GlobalResult {
         let t0 = std::time::Instant::now();
         let mut res = GlobalResult::default();
@@ -160,13 +160,88 @@ impl GlobalSearch {
                         hi = hi.max(self.tmax[ni]);
                     }
                 }
-                self.thr[ti] = if hi as i32 - lo as i32 >= 35 { ((lo as u32 + hi as u32) / 2) as u8 } else { 0 };
+                self.thr[ti] = if hi as i32 - lo as i32 >= 9 { ((lo as u32 + hi as u32) / 2) as u8 } else { 0 };
             }
         }
+        let mut found = self.candidates::<B>(cam, px, stride, false, &mut res);
+        // A bright background can raise the neighbourhood midpoint above even the white
+        // modules of a shadowed tag. Retry only when the normal search has no anchor.
+        if found.is_empty() {
+            found = self.candidates::<B>(cam, px, stride, true, &mut res);
+        }
+        // 4b. predict-and-verify the rest of every tag cluster that has at least one decoded tag: a cluster is four tags on one
+        // placard, so the neighbours of a decoded tag are where its plane says they are. A blob finder loses small, blurred or badly
+        // lit tags; decoding a patch at the PREDICTED place does not need the blob.
+        if self.complete != 0 && !found.is_empty() {
+            let base: Vec<TagDet> = found.iter().map(|(_, d, _)| d.clone()).collect();
+            let mut extra = self.complete_in_cluster::<B>(cam, px, stride, &base);
+            if self.complete >= 2 {
+                // other clusters: from the pose of the tags found so far (a few pixels of search)
+                let mut all = base.clone();
+                all.extend(extra.iter().cloned());
+                if let Some((pose, _, tipped)) = self.solve_global(cam, &all) {
+                    extra.extend(self.complete_by_pose::<B>(cam, px, stride, &all, &pose, tipped, false));
+                }
+            }
+            for d in extra {
+                let idx = self.db.ids.iter().position(|&i| i == d.id).unwrap_or(0);
+                found.push((idx, d, 255));
+            }
+        }
+        // 5. pose
+        if !found.is_empty() {
+            let dets: Vec<TagDet> = found.iter().map(|(_, d, _)| d.clone()).collect();
+            if let Some((pose, used, tipped)) = self.solve_global(cam, &dets) {
+                let pose_xy = (pose.x, pose.y, pose.th);
+                res.pose = Some(pose);
+                res.tipped = tipped;
+                for (i, (_, d, ci)) in found.iter().enumerate() {
+                    let mut d = d.clone();
+                    d.used = used[i];
+                    if let Some(sp) = self.single_pose(cam, &d, tipped, Some([pose_xy.0, pose_xy.1, pose_xy.2])) {
+                        d.pose = [sp[0] as f32, sp[1] as f32, sp[2] as f32, sp[3] as f32];
+                        d.pose_ok = true;
+                    }
+                    if !used[i] {
+                        if let Some(c) = res.cands.get_mut(*ci as usize) {
+                            c.status = 3;
+                        }
+                    }
+                    res.tags.push(d);
+                }
+            } else {
+                for (_, d, ci) in &found {
+                    if let Some(c) = res.cands.get_mut(*ci as usize) {
+                        c.status = 3;
+                    }
+                    res.tags.push(d.clone());
+                }
+            }
+        }
+        res.us = t0.elapsed().as_secs_f32() * 1e6;
+        res
+    }
+
+    fn candidates<const B: usize>(&mut self, cam: &Cam, px: &[u8], stride: usize, shadows: bool, res: &mut GlobalResult) -> Vec<(usize, TagDet, u8)> {
+        let (w2, h2) = (self.w2, self.h2);
+        let (tw, th) = (w2 / T, h2 / T);
+        // In severe underexposure even white modules are near the black level.
+        let clipped = shadows && self.tmax.iter().zip(&self.tmin)
+            .filter(|&(&hi, &lo)| lo < 4 && (8..=24).contains(&hi)).count() > self.tmin.len() / 40;
         for ty in 0..th {
             for tx in 0..tw {
                 let ti = ty * tw + tx;
-                let thr = self.thr[ti];
+                let mut thr = self.thr[ti];
+                if clipped {
+                    thr = if self.tmin[ti] < 4 { thr.min(7) } else { 0 };
+                } else if shadows {
+                    // A nearby highlight can dominate the maximum. Try the darker
+                    // part of the tile range, keeping a floor for clipped shadows.
+                    let lo = self.tmin[ti];
+                    if thr > lo {
+                        thr = thr.min(lo.saturating_add(((thr - lo) / 3).max(6)));
+                    }
+                }
                 for y in 0..T {
                     let o = (ty * T + y) * w2 + tx * T;
                     for x in 0..T {
@@ -276,11 +351,16 @@ impl GlobalSearch {
         let mut found: Vec<(usize, TagDet, u8)> = Vec::new(); // (id index, detection, candidate index)
         for q in quads {
             let corners_full: [[f64; 2]; 4] = [[q[0].0 * 2.0, q[0].1 * 2.0], [q[1].0 * 2.0, q[1].1 * 2.0], [q[2].0 * 2.0, q[2].1 * 2.0], [q[3].0 * 2.0, q[3].1 * 2.0]];
+            let refined = refine_edges::<B>(px, stride, cam.lens.w, cam.lens.h, corners_full);
+            let decoded = refined.as_ref().and_then(|q| self.decode::<B>(cam, px, stride, q))
+                .or_else(|| self.decode::<B>(cam, px, stride, &corners_full));
             let mut cand = Cand { corners: [[0.0; 2]; 4], status: 1, id: -1, ham: 0 };
             for k in 0..4 {
                 cand.corners[k] = [corners_full[k][0] as f32, corners_full[k][1] as f32];
             }
-            if let Some((idx, rot, ham, printed)) = self.decode::<B>(cam, px, stride, &corners_full) {
+            if let Some((idx, rot, ham, printed)) = decoded {
+                if shadows && ham > 2 { continue; }
+                cand.corners = printed.map(|[x,y]| [x as f32, y as f32]);
                 cand.status = 2;
                 cand.id = self.db.ids[idx] as i16;
                 cand.ham = ham as u8;
@@ -298,57 +378,7 @@ impl GlobalSearch {
         // one detection per id (lowest Hamming)
         found.sort_by_key(|(_, d, _)| (d.id, d.ham));
         found.dedup_by_key(|(_, d, _)| d.id);
-        // 4b. predict-and-verify the rest of every tag cluster that has at least one decoded tag: a cluster is four tags on one
-        // placard, so the neighbours of a decoded tag are where its plane says they are. A blob finder loses small, blurred or badly
-        // lit tags; decoding a patch at the PREDICTED place does not need the blob.
-        if self.complete != 0 && !found.is_empty() {
-            let base: Vec<TagDet> = found.iter().map(|(_, d, _)| d.clone()).collect();
-            let mut extra = self.complete_in_cluster::<B>(cam, px, stride, &base);
-            if self.complete >= 2 {
-                // other clusters: from the pose of the tags found so far (a few pixels of search)
-                let mut all = base.clone();
-                all.extend(extra.iter().cloned());
-                if let Some((pose, _, tipped)) = self.solve_global(cam, &all) {
-                    extra.extend(self.complete_by_pose::<B>(cam, px, stride, &all, &pose, tipped));
-                }
-            }
-            for d in extra {
-                let idx = self.db.ids.iter().position(|&i| i == d.id).unwrap_or(0);
-                found.push((idx, d, 255));
-            }
-        }
-        // 5. pose
-        if !found.is_empty() {
-            let dets: Vec<TagDet> = found.iter().map(|(_, d, _)| d.clone()).collect();
-            if let Some((pose, used, tipped)) = self.solve_global(cam, &dets) {
-                let pose_xy = (pose.x, pose.y, pose.th);
-                res.pose = Some(pose);
-                res.tipped = tipped;
-                for (i, (_, d, ci)) in found.iter().enumerate() {
-                    let mut d = d.clone();
-                    d.used = used[i];
-                    if let Some(sp) = self.single_pose(cam, &d, tipped, Some([pose_xy.0, pose_xy.1, pose_xy.2])) {
-                        d.pose = [sp[0] as f32, sp[1] as f32, sp[2] as f32, sp[3] as f32];
-                        d.pose_ok = true;
-                    }
-                    if !used[i] {
-                        if let Some(c) = res.cands.get_mut(*ci as usize) {
-                            c.status = 3;
-                        }
-                    }
-                    res.tags.push(d);
-                }
-            } else {
-                for (_, d, ci) in &found {
-                    if let Some(c) = res.cands.get_mut(*ci as usize) {
-                        c.status = 3;
-                    }
-                    res.tags.push(d.clone());
-                }
-            }
-        }
-        res.us = t0.elapsed().as_secs_f32() * 1e6;
-        res
+        found
     }
 
     /// Tangent-plane frame at the mean direction of the corners, as decode() builds it: (f, e1, e2, corners in that plane).
@@ -380,6 +410,9 @@ impl GlobalSearch {
             for iy in -n..=n {
                 for ix in -n..=n {
                     let (dx, dy) = (ix as f64 * step, iy as f64 * step);
+                    if let Some((0, dist, _)) = &best {
+                        if dx.hypot(dy) >= *dist { continue; }
+                    }
                     let mut c = [[0.0; 2]; 4];
                     for k in 0..4 {
                         c[k] = [cen[0] + s * (c0[k][0] - cen[0]) + dx, cen[1] + s * (c0[k][1] - cen[1]) + dy];
@@ -409,7 +442,7 @@ impl GlobalSearch {
     }
 
     /// Neighbours inside one cluster, predicted from a decoded tag's own plane (a homography in the tangent plane of the viewing
-    /// direction, exact for a flat placard whatever the range): the tag n places along the row is n x 4.3 in beside it.
+    /// direction, exact for a flat placard whatever the range): use the printed offsets of the individual tags.
     fn complete_in_cluster<const B: usize>(&self, cam: &Cam, px: &[u8], stride: usize, dets: &[TagDet]) -> Vec<TagDet> {
         let mut out: Vec<TagDet> = Vec::new();
         let have = |id: u8, out: &Vec<TagDet>| dets.iter().any(|d| d.id == id) || out.iter().any(|d| d.id == id);
@@ -455,19 +488,14 @@ impl GlobalSearch {
         out
     }
 
-    /// Tags of other clusters, from the pose the decoded tags give: project the known 3-D corners and decode near them. The pose has a
-    /// few inches of error at long range, so the search is wider and the clusters already seen are skipped (they are handled above).
-    fn complete_by_pose<const B: usize>(&self, cam: &Cam, px: &[u8], stride: usize, dets: &[TagDet], pose: &PoseEst, tipped: [bool; 2]) -> Vec<TagDet> {
+    /// Project missing tags from the fitted pose. This also retries neighbours missed by
+    /// in-plane extrapolation, whose error grows quickly across the placard.
+    pub(crate) fn complete_by_pose<const B: usize>(&self, cam: &Cam, px: &[u8], stride: usize, dets: &[TagDet], pose: &PoseEst, tipped: [bool; 2], red_only: bool) -> Vec<TagDet> {
         let st = tipped[0] as usize + 2 * tipped[1] as usize;
         let p = Pose { x: pose.x, y: pose.y, th: pose.th };
         let mut out: Vec<TagDet> = Vec::new();
         for t in &self.sets[st] {
-            if dets.iter().any(|d| d.id == t.id) {
-                continue;
-            }
-            // clusters that already have a decoded tag are completed in-plane (more exact)
-            let blk = (t.id - 30) / 4 * 4 + 30;
-            if dets.iter().any(|d| d.id >= blk && d.id < blk + 4) {
+            if (red_only && t.id >= 38) || dets.iter().any(|d| d.id == t.id) {
                 continue;
             }
             let q = t.corners();
@@ -483,13 +511,15 @@ impl GlobalSearch {
                 continue;
             }
             let side = ((pred[1][0] - pred[0][0]).hypot(pred[1][1] - pred[0][1])).max(8.0);
-            // too small to read, or seen from behind
+            // Skip foreshortened tags with less than about one pixel per module.
             if side < 12.0 {
                 continue;
             }
-            let area2 = (pred[1][0] - pred[0][0]) * (pred[3][1] - pred[0][1]) - (pred[1][1] - pred[0][1]) * (pred[3][0] - pred[0][0]);
-            let _ = area2;
-            if let Some(d) = self.verify_at::<B>(cam, px, stride, &pred, t.id, (0.45 * side).clamp(6.0, 16.0), 2.0) {
+            let signed_area = (pred[1][0] - pred[0][0]) * (pred[3][1] - pred[0][1]) - (pred[1][1] - pred[0][1]) * (pred[3][0] - pred[0][0]);
+            if signed_area < side * 9.0 {
+                continue;
+            }
+            if let Some(d) = self.verify_at::<B>(cam, px, stride, &pred, t.id, (0.40 * side).clamp(6.0, 16.0), 1.5) {
                 out.push(d);
             }
         }
@@ -549,7 +579,7 @@ impl GlobalSearch {
         let mut all = samples.to_vec();
         all.sort_by(|a, b| a.partial_cmp(b).unwrap());
         let white = all[(all.len() as f64 * 0.92) as usize];
-        if white - bmed < 40.0 {
+        if white - bmed < 7.0 {
             return None;
         }
         let thr = 0.5 * (bmed + white);
@@ -574,7 +604,8 @@ impl GlobalSearch {
                 }
             }
         }
-        if bh > 4 {
+        // Weak readings also need a clear outer border and a stricter code match.
+        if bh > 4 || (white - bmed < 40.0 && (bh > 2 || !ring_dark::<B>(px, stride, cam.lens.w, cam.lens.h, c))) {
             return None;
         }
         // printed corner TL TR BR BL <- view corner (clockwise order q[0..3] = TL TR BR BL of the VIEW); rotation br as in tags.rs
@@ -777,6 +808,53 @@ impl GlobalSearch {
     }
 }
 
+// Fit each outer black edge to the white-to-black transition in the original pixels.
+// The half-resolution hull alone can shift a small tag by a whole data module.
+fn refine_edges<const B: usize>(px: &[u8], stride: usize, w: usize, h: usize, c: [[f64; 2]; 4]) -> Option<[[f64; 2]; 4]> {
+    let mut lines = [[0.0; 3]; 4];
+    for i in 0..4 {
+        let [x, y] = c[i];
+        let (dx, dy) = (c[(i + 1) % 4][0] - x, c[(i + 1) % 4][1] - y);
+        let len = dx.hypot(dy);
+        if len < 12.0 { return None; }
+        let (nx, ny) = (-dy / len, dx / len);
+        let (mut sw, mut st, mut sd, mut stt, mut std) = (0., 0., 0., 0., 0.);
+        for j in 1..10 {
+            let t = j as f64 / 10.0;
+            let at = |d| sample_g::<B>(px, stride, w, h, x + t*dx + nx*d, y + t*dy + ny*d);
+            let mut prev = at(-3.0)?;
+            for k in -2..=3 {
+                let v = at(k as f64)?;
+                let weight = (prev - v).max(0.).powi(2);
+                let d = k as f64 - 0.5;
+                sw += weight;
+                st += weight*t;
+                sd += weight*d;
+                stt += weight*t*t;
+                std += weight*t*d;
+                prev = v;
+            }
+        }
+        let det = sw*stt - st*st;
+        if sw < 60. || det < 0.02*sw*sw { return None; }
+        let slope = (sw*std - st*sd) / det;
+        let offset = (sd - slope*st) / sw;
+        let (a,b) = (nx - slope*dx/(len*len), ny - slope*dy/(len*len));
+        lines[i] = [a,b,a*x + b*y + offset];
+    }
+    let mut out = c;
+    for i in 0..4 {
+        let [a,b,d] = lines[i];
+        let [e,f,g] = lines[(i+3)%4];
+        let det = a*f - b*e;
+        if det.abs() < 0.3 { return None; }
+        let (x,y) = ((d*f-b*g)/det,(a*g-d*e)/det);
+        if (x-c[i][0]).hypot(y-c[i][1]) > 4.0 { return None; }
+        out[i] = [x,y];
+    }
+    Some(out)
+}
+
 /// Border ring of a tag quad (corners in order, any start) against the paper outside it: 12 samples on the ring's centre line (1/16 of
 /// the side inside the edge) and 12 just outside (1/10 beyond the edge). True when the ring is clearly darker.
 fn ring_dark<const B: usize>(px: &[u8], stride: usize, w: usize, h: usize, c: &[[f64; 2]; 4]) -> bool {
@@ -799,7 +877,7 @@ fn ring_dark<const B: usize>(px: &[u8], stride: usize, w: usize, h: usize, c: &[
             }
         }
     }
-    inside / n < 0.72 * (outside / n) && outside / n > 30.0
+    inside / n < 0.72 * (outside / n) && (outside - inside) / n > 5.0
 }
 
 fn rms_px(cam: &Cam, p: &[f64; 3], obs: &[(V3, V3)], f: f64) -> f64 {

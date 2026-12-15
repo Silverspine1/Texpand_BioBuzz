@@ -317,6 +317,26 @@ impl VisionSystem {
             }
             tags = tg;
             pose = ps;
+            // A near-only fix otherwise suppresses global search indefinitely in AUTO.
+            // Recheck the far placard directly at the fitted pose, then refit both rows.
+            if cfg.tag_mode == 0 && tags.iter().any(|d| d.used && (34..=37).contains(&d.id))
+                && !tags.iter().any(|d| d.used && (30..=33).contains(&d.id)) {
+                if let Some(p) = &pose {
+                    let gs = lock(&self.globals[cam]);
+                    let camera = self.cams[cam].read().unwrap();
+                    let extra = gs.complete_by_pose::<B>(&camera, px, stride, &tags, p, tipped, true);
+                    if !extra.is_empty() {
+                        let mut joint = tags.clone();
+                        joint.extend(extra);
+                        if let Some(fit) = tf.solve(&camera, pr.prior, &mut joint, tipped) {
+                            if fit.n_tags > p.n_tags && fit.rms_px <= p.rms_px.max(3.0) {
+                                tags = joint;
+                                pose = Some(fit);
+                            }
+                        }
+                    }
+                }
+            }
         }
         let since_fix = t - lock(&self.last_cam_fix_t)[cam];
         let want_global = cfg.tag_mode == 1 || (cfg.tag_mode == 0 && (!pr.valid || (pose.is_none() && since_fix > 1.0)));

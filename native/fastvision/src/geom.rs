@@ -266,14 +266,17 @@ const CLUSTERS: [(usize, [u8; 4], f64, f64, f64, f64); 4] = [
 /// the field centre line y = 0 (BIOBUZZ_FACTS.md: "bottom edge toward field centre").
 fn tags_rest() -> Vec<Tag> {
     let mut out = Vec::with_capacity(16);
-    for (_hive, ids, cx, cy, cz, ny) in CLUSTERS {
+    for (hive, ids, cx, cy, cz, ny) in CLUSTERS {
         let n = unit([0.0, ny, -0.86603]);
         let t = [0.0, -n[2], n[1]]; // in-plane, perpendicular to x
         let bottom = if (t[1] > 0.0) == (cy < 0.0) { t } else { mul(t, -1.0) };
         let up = mul(bottom, -1.0);
         let right = cross(up, n);
         for (i, id) in ids.iter().enumerate() {
-            out.push(Tag { id: *id, c: [cx + TAG_DX[i], cy, cz], n, up, right });
+            // The red placards number along printed right, which reverses field x on the far CELL.
+            // Two close pairs with a wider centre gap (estimated in inches from the camera captures).
+            let dx = if hive == 0 { right[0] * [-6.625, -2.875, 2.875, 6.625][i] } else { TAG_DX[i] };
+            out.push(Tag { id: *id, c: [cx + dx, cy, cz], n, up, right });
         }
     }
     out

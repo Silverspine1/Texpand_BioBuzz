@@ -522,7 +522,7 @@ impl TagFinder {
     }
 
     // ------------------------------------------------------------------ pose
-    fn solve(&self, cam: &Cam, prior: Pose, dets: &mut Vec<TagDet>, tipped: [bool; 2]) -> Option<PoseEst> {
+    pub(crate) fn solve(&self, cam: &Cam, prior: Pose, dets: &mut Vec<TagDet>, tipped: [bool; 2]) -> Option<PoseEst> {
         if dets.is_empty() {
             return None;
         }
