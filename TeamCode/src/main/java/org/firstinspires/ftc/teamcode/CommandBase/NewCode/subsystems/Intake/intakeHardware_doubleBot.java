@@ -29,7 +29,10 @@ import dev.weaponboy.nexus_command_base.Subsystem.SubSystem;
       private DigitalChannel frontSensor4;
       private DigitalChannel middleSensor1;
       private DigitalChannel middleSensor2;
-      private DigitalChannel centerSensor1;
+      // the up-facing IR centre sensor was triggered by sunlight; two lasers replace it (a single laser can pass through a ball's hole)
+      private DigitalChannel centerLaser1;
+      private DigitalChannel centerLaser2;
+      private boolean laserActiveLow = true;
 
 
 
@@ -81,7 +84,7 @@ import dev.weaponboy.nexus_command_base.Subsystem.SubSystem;
       public void init() {
 
           LoopProfiler lp = LoopProfiler.active();
-          sensePhase = lp == null ? -1 : lp.register("intake_sensorRead");   // splits the 7 sensor reads out of sched_intake
+          sensePhase = lp == null ? -1 : lp.register("intake_sensorRead");   // splits the 8 sensor reads out of sched_intake
           IMotorF.initMotor("IMotorF", getOpMode().hardwareMap);
           IMotorB.initMotor("IMotorB", getOpMode().hardwareMap);
           SBServo.initServo("SBServo", getOpMode().hardwareMap);
@@ -93,7 +96,9 @@ import dev.weaponboy.nexus_command_base.Subsystem.SubSystem;
           frontSensor4 = getOpMode().hardwareMap.get(DigitalChannel.class, "frontSensor4");
           middleSensor1 = getOpMode().hardwareMap.get(DigitalChannel.class, "middleSensor1");
           middleSensor2 = getOpMode().hardwareMap.get(DigitalChannel.class, "middleSensor2");
-          centerSensor1 = getOpMode().hardwareMap.get(DigitalChannel.class, "centerSensor1");
+          centerLaser1 = getOpMode().hardwareMap.get(DigitalChannel.class, IntakeLaserConfig.LASER_1_NAME);
+          centerLaser2 = getOpMode().hardwareMap.get(DigitalChannel.class, IntakeLaserConfig.LASER_2_NAME);
+          laserActiveLow = IntakeLaserConfig.LASER_ACTIVE_LOW;
           IMotorB.setDirection(DcMotorSimple.Direction.FORWARD);
           IMotorF.setDirection(DcMotorSimple.Direction.REVERSE);
 
@@ -105,7 +110,8 @@ import dev.weaponboy.nexus_command_base.Subsystem.SubSystem;
           frontSensor4.setMode(DigitalChannel.Mode.INPUT);
           middleSensor1.setMode(DigitalChannel.Mode.INPUT);
           middleSensor2.setMode(DigitalChannel.Mode.INPUT);
-          centerSensor1.setMode(DigitalChannel.Mode.INPUT);
+          centerLaser1.setMode(DigitalChannel.Mode.INPUT);
+          centerLaser2.setMode(DigitalChannel.Mode.INPUT);
 
 
 
@@ -117,6 +123,11 @@ import dev.weaponboy.nexus_command_base.Subsystem.SubSystem;
 
       }
 
+      /** The centre reading: true if EITHER laser sees a ball. The second laser is only read when the first does not trigger (saves a hub read). */
+      private boolean centerTriggered() {
+          return (centerLaser1.getState() != laserActiveLow) || (centerLaser2.getState() != laserActiveLow);
+      }
+
       @Override
       public void execute() {
           //controls the motor relative to the state which will be set by a different loop
@@ -126,7 +137,7 @@ import dev.weaponboy.nexus_command_base.Subsystem.SubSystem;
               IntakingDrection= -1;
           }
           long tSense = LoopProfiler.t();
-          double count = (frontSensor1.getState() ? 0 : 1) +(frontSensor2.getState() ? 0 : 1) + (frontSensor3.getState() ? 0 : 1) + (frontSensor4.getState() ? 0 : 1) + (middleSensor1.getState() ? 0 : 1) + (middleSensor2.getState() ? 0 : 1) + (centerSensor1.getState() ? 0 : 1);
+          double count = (frontSensor1.getState() ? 0 : 1) +(frontSensor2.getState() ? 0 : 1) + (frontSensor3.getState() ? 0 : 1) + (frontSensor4.getState() ? 0 : 1) + (middleSensor1.getState() ? 0 : 1) + (middleSensor2.getState() ? 0 : 1) + (centerTriggered() ? 1 : 0);
 
           if (sensePhase >= 0) LoopProfiler.add(sensePhase, tSense);
           if (count <= 4 && State == intakeState.intaking && !(followedState == FollowedIntakeState.intaking)){
