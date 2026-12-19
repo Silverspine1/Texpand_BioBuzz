@@ -199,12 +199,11 @@ public class ShooterController extends SubSystem {
         if (turretController != null) turretController.stop();
     }
 
-    /** Applies ShotControlTuning.shooterMotorReversed to the flywheel motor (init, and live when it changes). */
+    /** Both flywheel motors are set to REVERSE here (init, and again if the old config flag changes); the Dashboard flags no longer decide the direction. */
     private void applyMotorDirection() {
         appliedReversed = ShotControlTuning.shooterMotorReversed;
-        shooterMotor.setDirection(appliedReversed ? DcMotorSimple.Direction.REVERSE : DcMotorSimple.Direction.FORWARD);
-        boolean rev2 = appliedReversed != ShotControlTuning.shooterMotor2Opposite;
-        if (secondMotorOn) shooterMotor2.setDirection(rev2 ? DcMotorSimple.Direction.REVERSE : DcMotorSimple.Direction.FORWARD);
+        shooterMotor.setDirection(DcMotorSimple.Direction.REVERSE);
+        if (secondMotorOn) shooterMotor2.setDirection(DcMotorSimple.Direction.REVERSE);
     }
 
     /** One motor brakes at zero power, the other floats: gentle extra deceleration, never a reverse power.
