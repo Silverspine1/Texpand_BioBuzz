@@ -253,7 +253,7 @@ public class CompetitionTele extends OpModeEX {
         put("TAG RESET", resetStatus);
         if (rig != null) put("reset blocked by", rig.reset.blockedSummary());
         put("COLLECT", collecting ? "CHASING   " + vision.ballsTaken() + " taken" : vision.state() == VisionSubsystem.State.DONE ? "done: " + vision.doneReason + " (release the stick button)" : "hold LEFT STICK BUTTON");
-        if (vision.map() != null) put("BALL MAP", vision.map().size() + " balls remembered");
+        if (vision.map() != null) put("BALL MAP", vision.map().size() + " st remembered");
         put("battery", f("%.2f V", shooterController.batteryVolts));
     }
 }

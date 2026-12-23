@@ -28,10 +28,6 @@ public abstract class OpModeEX extends OpMode {
     /** Vision collect (camera + ball map + path to the balls). The camera runs in fastvision; this only drives the collect planner. */
     public VisionSubsystem vision = new VisionSubsystem(this);
 
-
-
-
-
     // ── Profiler (declared before the scheduler: the scheduler's subsystems are timed through it) ──
     public final LoopProfiler profiler = new LoopProfiler();
 
