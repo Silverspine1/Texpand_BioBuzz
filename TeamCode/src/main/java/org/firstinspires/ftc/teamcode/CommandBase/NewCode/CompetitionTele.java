@@ -2,6 +2,8 @@ package org.firstinspires.ftc.teamcode.CommandBase.NewCode;
 
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 
+import org.firstinspires.ftc.teamcode.CommandBase.NewCode.subsystems.Drive.Drivebase.FieldDrive;
+import org.firstinspires.ftc.teamcode.CommandBase.NewCode.subsystems.Drive.Drivebase.ObstacleAvoidance;
 import org.firstinspires.ftc.teamcode.CommandBase.NewCode.subsystems.Drive.Pathing.PathingUtility.RobotPower;
 import org.firstinspires.ftc.teamcode.CommandBase.NewCode.subsystems.Intake.intakeHardware_doubleBot;
 import org.firstinspires.ftc.teamcode.CommandBase.NewCode.subsystems.shooter.ReducedShotController;
@@ -34,6 +36,9 @@ import java.util.Locale;
  *                               exposed, then moved on by what odometry has moved since; skipped for blurred / weak / old / used frames)
  *   LEFT STICK BUTTON (hold)    automatic ball collection: the planner (VisionSubsystem: best path, ball memory of 3 s) drives, the intake runs.
  *                               Release = stops, the driver drives again
+ *   X                           obstacle avoidance on / off (also switches ON by itself after a successful tag reset): while driving by hand it
+ *                               limits the speed at which you can approach the walls, flowers and truss (contact still possible, slowly) and slides you
+ *                               sideways around the truss legs. Not active while the ball chaser drives. Settings: ObstacleAvoidanceTuning
  *   RIGHT BUMPER                intake                     LEFT BUMPER   shoot (held until the fire gate says FIRE, as Shot Tuner)
  *   Y                           targeting start / stop     B             flower / descorer up-down
  *   D-pad UP / DOWN             shooter rpm up / down (ShotControlTuning.rpmScale +- CompetitionTuning.RPM_SCALE_STEP)
@@ -54,6 +59,9 @@ public class CompetitionTele extends OpModeEX {
     private boolean initAllianceLatch, initSideLatch;
     private String status = "";
     private boolean resetDoneThisHold;
+    private final FieldDrive fieldDrive = new FieldDrive();
+    private final ObstacleAvoidance avoid = new ObstacleAvoidance();
+    private boolean avoidOn;
     private String resetStatus = "hold the LEFT STICK up to reset the pose from the tags";
 
     private static String f(String fmt, Object... a) {
@@ -137,12 +145,18 @@ public class CompetitionTele extends OpModeEX {
                 resetStatus = rig.reset.apply(vr, (x, y, h) -> odometry.setPose(x, y, h), System.nanoTime());
                 if (rig.reset.lastApplied) {
                     resetDoneThisHold = true;
+                    if (ObstacleAvoidanceTuning.ON_AFTER_RESET) avoidOn = true;
                     rig.resetLocalizer(odometry.X(), odometry.Y(), odometry.Heading());
                     gamepad1.rumble(500);
                 }
             } else if (!held) {
                 resetStatus = rig.reset.gateText(vr, System.nanoTime());
             }
+        }
+
+        if (!lastGamepad1.x && currentGamepad1.x) {
+            avoidOn = !avoidOn;
+            status = "obstacle avoidance " + (avoidOn ? "ON" : "OFF");
         }
 
         // ---- ball collection: hold the left stick button ----
@@ -159,8 +173,18 @@ public class CompetitionTele extends OpModeEX {
             else driveBase.drivePowers(0, 0, 0);
             IntakeHardware.Vertical = CompetitionTuning.COLLECT_FRONT_INTAKE ? 1 : -1;
         } else {
-            driveBase.driveFieldCentric(-gamepad1.right_stick_y, gamepad1.right_stick_x, (gamepad1.left_trigger / 2 - gamepad1.right_trigger / 2),
-                    odometry.Heading(), ShotControlTuning.blueAlliance, ShotControlTuning.fieldDriveOffsetDeg);
+            double turnCmd = gamepad1.left_trigger / 2 - gamepad1.right_trigger / 2;
+            if (avoidOn) {
+                // the driver's command in the field frame, filtered against the walls / flowers / truss, then back to robot vertical / strafe
+                fieldDrive.solve(-gamepad1.right_stick_y, gamepad1.right_stick_x, odometry.Heading(), ShotControlTuning.blueAlliance,
+                        ShotControlTuning.fieldDriveOffsetDeg);
+                ObstacleAvoidanceTuning.copyTo(avoid);
+                avoid.apply(fieldDrive.fieldX, fieldDrive.fieldY, odometry.X(), odometry.Y(), odometry.Heading());
+                driveBase.drivePowers(avoid.vertical, avoid.strafe, turnCmd);
+            } else {
+                driveBase.driveFieldCentric(-gamepad1.right_stick_y, gamepad1.right_stick_x, turnCmd,
+                        odometry.Heading(), ShotControlTuning.blueAlliance, ShotControlTuning.fieldDriveOffsetDeg);
+            }
             IntakeHardware.Vertical = driveBase.vertical;
         }
 
@@ -249,6 +273,9 @@ public class CompetitionTele extends OpModeEX {
         put("POSE (team frame)", f("X %.0f cm, Y %.0f cm, heading %.0f deg", odometry.X(), odometry.Y(), odometry.Heading()));
         put("TARGETING", (shooterController.targeting ? "ON" : "OFF") + "  (Y)   rpm x" + f("%.3f", ShotControlTuning.rpmScale)
                 + " (D-pad up/down)   hood trim " + f("%+.2f deg", ShotControlTuning.hoodTrimDeg) + " (D-pad right/left)   flower " + (IntakeHardware.Flower ? "UP" : "DOWN") + " (B)");
+        put("OBSTACLE AVOIDANCE", avoidOn
+                ? (avoid.limited ? "ON (X): LIMITING by " + avoid.limitedBy : "ON (X)") + f("   nearest %s %.0f cm", avoid.nearestName, avoid.nearestGapCm)
+                : "OFF  (X, or a tag reset, switches it on)");
         put("VISION", visionError.isEmpty() ? (rig == null ? "off" : rig.status) : visionError);
         put("TAG RESET", resetStatus);
         if (rig != null) put("reset blocked by", rig.reset.blockedSummary());

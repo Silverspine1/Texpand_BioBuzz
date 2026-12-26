@@ -8,7 +8,7 @@ import com.qualcomm.robotcore.util.ElapsedTime;
 public class AxonEncoder implements SetTurretAngle.Sensor {
 
     // Flip this one sign to reverse the turret angle AND velocity together (+ = counter-clockwise from above).
-    public static final double TURRET_DIRECTION = -1;
+    public static final double TURRET_DIRECTION = 1;
 
     AnalogInput encoder;
     double maxVoltage = 3.3;
