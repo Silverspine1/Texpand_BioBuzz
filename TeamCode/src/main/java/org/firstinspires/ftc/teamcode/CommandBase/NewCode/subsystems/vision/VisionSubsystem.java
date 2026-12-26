@@ -515,6 +515,10 @@ public class VisionSubsystem extends SubSystem {
             pk.put("vision state", state.toString());
             pk.put("tracked balls", map.size());
             pk.put("balls taken", ballsTaken);
+
+            pk.put("shooter rpm", op.shooterController.RPM);
+            pk.put("shooter target rpm", (op.shooterController.getTargetRPM()));
+            pk.put("shooter power", op.shooterController.flywheelPower);
             FtcDashboard.getInstance().sendTelemetryPacket(pk);
         } catch (Exception ignored) { }
     }

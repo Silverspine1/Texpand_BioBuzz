@@ -26,7 +26,7 @@ public class ShotControlTuning {
     /** Flywheel motor direction. false = FORWARD (positive power spins the wheel to shoot). The earlier hard-coded REVERSE
      *  (commit 'reverse', old shooter) ran the under-shooter wheel backwards on the first robot test (2026-11-01). Flip it
      *  on the Dashboard if the wheel spins the wrong way; Shot Tuner shows a BACKWARDS warning. */
-    public static boolean shooterMotorReversed = false;
+    public static boolean shooterMotorReversed = true;
     /** Second flywheel motor ("shooterMotor2", same belt, same power). false = same direction as shooterMotor (what Deez does: both
      *  FORWARD). true = the opposite direction to shooterMotor. */
     public static boolean shooterMotor2Opposite = false;
@@ -144,8 +144,8 @@ public class ShotControlTuning {
     // TOP = the hood at hoodMaxDeg (steepest, near shots).  ESTIMATE for the NEW hood (2026-11-23): the old lower-stop reading 0.182
     // plus the old servo scale (0.036 per 6.3 hood deg) over the new 24.7 deg travel.  MEASURE both with the hood debug mode
     // (gamepad2 Y: D-pad moves the servo, jog until the hood touches each stop) before trusting any shot.
-    public static double hoodBottomPos = 0.182;
-    public static double hoodTopPos = 0.323;
+    public static double hoodBottomPos = 0.21;
+    public static double hoodTopPos = 0.1;
     // HOOD DEBUG (gamepad2 Y toggles it, Shot Tuner and Test_tele; works like Deez): the hood servo gets hoodDebugPos, the
     // targeting no longer moves the hood. D-pad UP / DOWN = +/- 0.001, D-pad RIGHT = hoodTopPos, D-pad LEFT = hoodBottomPos.
     // The other trim buttons are off while it is on. Never restored from the saved file (always starts OFF).
