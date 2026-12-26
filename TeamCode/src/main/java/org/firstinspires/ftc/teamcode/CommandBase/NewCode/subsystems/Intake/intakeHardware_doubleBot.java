@@ -2,6 +2,7 @@ package org.firstinspires.ftc.teamcode.CommandBase.NewCode.subsystems.Intake;
 
 import androidx.annotation.NonNull;
 
+import com.acmerobotics.dashboard.config.Config;
 import com.qualcomm.robotcore.hardware.DcMotorSimple;
 import com.qualcomm.robotcore.hardware.DigitalChannel;
 import com.qualcomm.robotcore.util.ElapsedTime;
@@ -15,7 +16,24 @@ import dev.weaponboy.nexus_command_base.Subsystem.SubSystem;
 
   import org.firstinspires.ftc.teamcode.CommandBase.LoopProfiler;
 
+  @Config
   public class intakeHardware_doubleBot extends SubSystem {
+
+      /** Flower servo positions in degrees (FServo, range 255). Adjustable live in the Dashboard. */
+      public static double FLOWER_DOWN_DEG = 0;
+      public static double FLOWER_UP_DEG = 140;
+      /** Jiggle at the down position: +/- this many degrees around FLOWER_DOWN_DEG (0 = no jiggle). */
+      public static double FLOWER_JIGGLE_DEG = 3;
+      /** Jiggle frequency in Hz (back and forth cycles per second). */
+      public static double FLOWER_JIGGLE_HZ = 3;
+
+      /** Flower servo target: up position, or the down position with a square-wave jiggle. */
+      private double flowerTarget(boolean down) {
+          if (!down) return FLOWER_UP_DEG;
+          if (FLOWER_JIGGLE_DEG == 0 || FLOWER_JIGGLE_HZ <= 0) return FLOWER_DOWN_DEG;
+          double phase = (System.nanoTime() * 1e-9 * FLOWER_JIGGLE_HZ) % 1.0;
+          return FLOWER_DOWN_DEG + (phase < 0.5 ? FLOWER_JIGGLE_DEG : -FLOWER_JIGGLE_DEG);
+      }
 
       MotorEx IMotorF = new MotorEx();
       MotorEx IMotorB = new MotorEx();
@@ -175,11 +193,7 @@ import dev.weaponboy.nexus_command_base.Subsystem.SubSystem;
               // Stop the intake and return the blocker to its normal closed position.
               SBServo.setPosition(43.5);
           }
-          if (Flower){
-              FServo.setPosition(0);
-          }else{
-              FServo.setPosition(140);
-          }
+          FServo.setPosition(flowerTarget(Flower));
           Count = count;
 
           switch (followedState) {
