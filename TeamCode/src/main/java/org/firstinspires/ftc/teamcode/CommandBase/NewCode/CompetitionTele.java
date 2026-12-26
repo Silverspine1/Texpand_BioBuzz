@@ -46,11 +46,18 @@ import java.util.Locale;
  */
 @TeleOp(name = "TeleOp", group = "Competition")
 public class CompetitionTele extends OpModeEX {
+    /** Sensor count at which the hopper is considered full during competition teleop. */
+    private static final double INTAKE_FULL_COUNT = 4.0;
+    /** Above this count, call the existing transfer/eject sequence for the extra ball. */
+    private static final double INTAKE_EJECT_COUNT = 5.0;
+    private static final int INTAKE_FULL_RUMBLE_MS = 500;
+
     private final ShotHold hold = new ShotHold();
     private VisionRig rig;
     private String visionError = "";
     private long lastFedFrame = Long.MIN_VALUE;
     private boolean collectHeld;
+    private boolean intakeWasFull;
     private boolean initAllianceLatch, initSideLatch;
     private String status = "";
     private boolean resetDoneThisHold;
@@ -146,7 +153,14 @@ public class CompetitionTele extends OpModeEX {
         }
 
         // ---- ball collection: hold the left stick button ----
-        boolean wantCollect = gamepad1.left_stick_button && rig != null;
+        // Count is updated by the intake subsystem before this teleop loop runs.
+        // Once four balls are detected, stop both automatic and manual collection.
+        // Shooting is handled separately below and is still allowed when full.
+        boolean intakeFull = IntakeHardware.Count >= INTAKE_FULL_COUNT;
+        boolean intakeOverCapacity = IntakeHardware.Count >= INTAKE_EJECT_COUNT;
+        boolean fullTransition = intakeFull && !intakeWasFull;
+        intakeWasFull = intakeFull;
+        boolean wantCollect = gamepad1.left_stick_button && rig != null && !intakeFull;
         if (wantCollect && !collectHeld) vision.startCollect();
         if (!wantCollect && collectHeld) vision.stopCollect();
         collectHeld = wantCollect;
@@ -168,9 +182,23 @@ public class CompetitionTele extends OpModeEX {
         boolean applicable = ShotControlTuning.gateHoldsFire && shooterController.reducedActive && r.hasModel();
         boolean feed = hold.update(now, gamepad1.left_bumper, false, applicable, r.gateState);
         if (hold.consumeRequestOpened()) shooterController.requestReducedShot();
+
+        // Rumble as soon as the fourth ball is detected. The right-bumper check is
+        // a backup in case the driver was already holding the bumper at that point.
+        if (fullTransition || (gamepad1.right_bumper && !lastGamepad1.right_bumper && intakeFull)) {
+            // gamepad1 is the SDK-owned driver controller. currentGamepad1 is only
+            // a copied input snapshot and must not be used to send rumble commands.
+            // Use the explicit two-motor SDK call for PS5/PS4 compatibility.
+            gamepad1.rumble(1.0, 1.0, INTAKE_FULL_RUMBLE_MS);
+            status = "intake blocked: 4 balls detected";
+        }
         if (feed) {
             IntakeHardware.State = intakeHardware_doubleBot.intakeState.transfering;
-        } else if (gamepad1.right_bumper || collecting) {
+        } else if ((gamepad1.right_bumper || collecting)
+                && (!intakeFull || (intakeOverCapacity && IntakeHardware.shooterRPM > 100))) {
+            // Original hold-to-run control: intake only runs while the driver holds
+            // right bumper (or the vision collector is active). The overflow pulse
+            // is allowed only within that same active intake request.
             IntakeHardware.State = intakeHardware_doubleBot.intakeState.intaking;
         } else {
             IntakeHardware.State = intakeHardware_doubleBot.intakeState.off;
@@ -205,7 +233,9 @@ public class CompetitionTele extends OpModeEX {
         if (!lastGamepad1.start && currentGamepad1.start) status = ShotControlTuning.saveAll();
 
         telemetryBlock(r, now, applicable, collecting);
-        telemetry.addData( "Balls he got", IntakeHardware.Count);
+        telemetry.addData("Balls he got", IntakeHardware.Count);
+        telemetry.addData("INTAKE", intakeOverCapacity ? "EJECTING EXCESS BALL" : intakeFull ? "BLOCKED - 4 BALL LIMIT" : "available");
+        telemetry.addData("driver rumble", gamepad1.isRumbling() ? "ACTIVE" : "off");
     }
 
     private static double clamp(double v, double lo, double hi) {

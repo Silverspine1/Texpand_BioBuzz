@@ -32,7 +32,6 @@ import dev.weaponboy.nexus_command_base.Subsystem.SubSystem;
       // the up-facing IR centre sensor was triggered by sunlight; two lasers replace it (a single laser can pass through a ball's hole)
       private DigitalChannel centerLaser1;
       private DigitalChannel centerLaser2;
-      private boolean laserActiveLow = true;
 
 
 
@@ -79,6 +78,12 @@ import dev.weaponboy.nexus_command_base.Subsystem.SubSystem;
       public double shooterRPM;
       private int sensePhase = -1;
       ElapsedTime minblock = new ElapsedTime();
+      // Keep the automatic over-capacity transfer short so one extra ball is moved,
+      // then return to normal intake/blocker position instead of feeding repeatedly.
+      private static final double OVERFLOW_TRANSFER_MS = 150.0;
+      private final ElapsedTime overflowTransferTimer = new ElapsedTime();
+      private boolean overflowTransferActive;
+      private boolean overflowTransferLatched;
 
       @Override
       public void init() {
@@ -98,7 +103,6 @@ import dev.weaponboy.nexus_command_base.Subsystem.SubSystem;
           middleSensor2 = getOpMode().hardwareMap.get(DigitalChannel.class, "middleSensor2");
           centerLaser1 = getOpMode().hardwareMap.get(DigitalChannel.class, IntakeLaserConfig.LASER_1_NAME);
           centerLaser2 = getOpMode().hardwareMap.get(DigitalChannel.class, IntakeLaserConfig.LASER_2_NAME);
-          laserActiveLow = IntakeLaserConfig.LASER_ACTIVE_LOW;
           IMotorB.setDirection(DcMotorSimple.Direction.FORWARD);
           IMotorF.setDirection(DcMotorSimple.Direction.REVERSE);
 
@@ -125,7 +129,8 @@ import dev.weaponboy.nexus_command_base.Subsystem.SubSystem;
 
       /** The centre reading: true if EITHER laser sees a ball. The second laser is only read when the first does not trigger (saves a hub read). */
       private boolean centerTriggered() {
-          return (centerLaser1.getState() != laserActiveLow) || (centerLaser2.getState() != laserActiveLow);
+          // These laser inputs are active high on this robot: true means the beam is broken.
+          return centerLaser1.getState() || centerLaser2.getState();
       }
 
       @Override
@@ -140,18 +145,35 @@ import dev.weaponboy.nexus_command_base.Subsystem.SubSystem;
           double count = (frontSensor1.getState() ? 0 : 1) +(frontSensor2.getState() ? 0 : 1) + (frontSensor3.getState() ? 0 : 1) + (frontSensor4.getState() ? 0 : 1) + (middleSensor1.getState() ? 0 : 1) + (middleSensor2.getState() ? 0 : 1) + (centerTriggered() ? 1 : 0);
 
           if (sensePhase >= 0) LoopProfiler.add(sensePhase, tSense);
-          if (count <= 4 && State == intakeState.intaking && !(followedState == FollowedIntakeState.intaking)){
-              followedState = FollowedIntakeState.intaking;
-              minblock.reset();
-          } else if (count > 4 && State == intakeState.intaking && shooterRPM > 100 ) {
+          if (count <= 4 && State == intakeState.intaking) {
+              overflowTransferActive = false;
+              overflowTransferLatched = false;
+              if (!(followedState == FollowedIntakeState.intaking)){
+                  followedState = FollowedIntakeState.intaking;
+                  minblock.reset();
+              }
+          } else if (State == intakeState.intaking && shooterRPM > 100 && !overflowTransferLatched) {
+              // Existing RPM gate retained: only begin the automatic extra-ball
+              // transfer when the flywheel is already spinning.
               followedState = FollowedIntakeState.transfering;
-
-          }else if (State == intakeState.off){
+              overflowTransferActive = true;
+              overflowTransferLatched = true;
+              overflowTransferTimer.reset();
+          } else if (State == intakeState.off){
               followedState = FollowedIntakeState.off;
-
+              overflowTransferActive = false;
+              overflowTransferLatched = false;
           }
           if (State == intakeState.transfering){
               followedState = FollowedIntakeState.transfering;
+              overflowTransferActive = false;
+              overflowTransferLatched = false;
+          }
+          if (overflowTransferActive && overflowTransferTimer.milliseconds() >= OVERFLOW_TRANSFER_MS) {
+              overflowTransferActive = false;
+              followedState = FollowedIntakeState.off;
+              // Stop the intake and return the blocker to its normal closed position.
+              SBServo.setPosition(43.5);
           }
           if (Flower){
               FServo.setPosition(0);
