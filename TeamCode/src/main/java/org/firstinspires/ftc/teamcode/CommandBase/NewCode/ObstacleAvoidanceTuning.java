@@ -12,9 +12,9 @@ public class ObstacleAvoidanceTuning {
     /** Robot speed at full stick, cm/s (measure it: drive flat out along the field and time it). */
     public static double MAX_SPEED_CM_S = 300.0;
     /** Braking assumed, cm/s^2: lower = it slows down earlier and more gently. */
-    public static double DECEL_CM_S2 = 400.0;
+    public static double DECEL_CM_S2 = 200.0;
     /** Approach speed still allowed at contact, cm/s. */
-    public static double TOUCH_SPEED_CM_S = 30.0;
+    public static double TOUCH_SPEED_CM_S = 20.0;
     /** Clearance kept around the truss / flowers, and around the walls, cm. */
     public static double MARGIN_CM = 4.0, WALL_MARGIN_CM = 1.0;
     /** Robot half length (along heading) and half width, cm. */
