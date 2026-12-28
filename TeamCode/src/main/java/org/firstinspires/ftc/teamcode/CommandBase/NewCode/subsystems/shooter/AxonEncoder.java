@@ -7,8 +7,10 @@ import com.qualcomm.robotcore.util.ElapsedTime;
 
 public class AxonEncoder implements SetTurretAngle.Sensor {
 
-    // Flip this one sign to reverse the turret angle AND velocity together (+ = counter-clockwise from above).
-    public static final double TURRET_DIRECTION = 1;
+    // Which way the turret turns when the ENCODER reading rises (+ = counter-clockwise from above). It is NOT the servo
+    // direction: that is measured by the 'Turret Dual Servo Test' calibration (A). After moving or reversing the servos,
+    // re-run the calibration first, and flip this only if the turret then still aims the wrong way.
+    public static final double TURRET_DIRECTION = -1;
 
     AnalogInput encoder;
     double maxVoltage = 3.3;
