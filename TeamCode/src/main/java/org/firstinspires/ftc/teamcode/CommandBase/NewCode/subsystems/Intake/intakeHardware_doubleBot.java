@@ -22,17 +22,42 @@ import dev.weaponboy.nexus_command_base.Subsystem.SubSystem;
       /** Flower servo positions in degrees (FServo, range 255). Adjustable live in the Dashboard. */
       public static double FLOWER_DOWN_DEG = 0;
       public static double FLOWER_UP_DEG = 140;
-      /** Jiggle at the down position: +/- this many degrees around FLOWER_DOWN_DEG (0 = no jiggle). */
-      public static double FLOWER_JIGGLE_DEG = 3;
-      /** Jiggle frequency in Hz (back and forth cycles per second). */
+      /** One-shot lift from FLOWER_DOWN_DEG when the driver presses A. */
+      public static double FLOWER_JIGGLE_DEG = 45;
+      /** How long to hold the one-shot lift before returning to the bottom position. */
+      public static double FLOWER_JIGGLE_HOLD_MS = 500;
+      /** Retained for dashboard compatibility; one-shot jiggle has no continuous frequency. */
       public static double FLOWER_JIGGLE_HZ = 3;
 
-      /** Flower servo target: up position, or the down position with a square-wave jiggle. */
+      /** Set by CompetitionTele when A is pressed; consumed by the timed one-shot below. */
+      private boolean flowerJiggleRequested;
+      private boolean flowerJiggleActive;
+      private final ElapsedTime flowerJiggleTimer = new ElapsedTime();
+
+      /** Request one lift-and-return. It is ignored while the flower is already up. */
+      public void requestFlowerJiggle() {
+          if (Flower) flowerJiggleRequested = true;
+      }
+
+      /** Flower servo target: fully up, timed one-shot lift, or the tuned bottom position. */
       private double flowerTarget(boolean down) {
-          if (!down) return FLOWER_UP_DEG;
-          if (FLOWER_JIGGLE_DEG == 0 || FLOWER_JIGGLE_HZ <= 0) return FLOWER_DOWN_DEG;
-          double phase = (System.nanoTime() * 1e-9 * FLOWER_JIGGLE_HZ) % 1.0;
-          return FLOWER_DOWN_DEG + (phase < 0.5 ? FLOWER_JIGGLE_DEG : -FLOWER_JIGGLE_DEG);
+          if (!down) {
+              flowerJiggleRequested = false;
+              flowerJiggleActive = false;
+              return FLOWER_UP_DEG;
+          }
+          if (flowerJiggleRequested) {
+              flowerJiggleRequested = false;
+              flowerJiggleActive = true;
+              flowerJiggleTimer.reset();
+          }
+          if (flowerJiggleActive) {
+              if (flowerJiggleTimer.milliseconds() < Math.max(0, FLOWER_JIGGLE_HOLD_MS)) {
+                  return Math.max(FLOWER_DOWN_DEG, FLOWER_DOWN_DEG + FLOWER_JIGGLE_DEG);
+              }
+              flowerJiggleActive = false;
+          }
+          return FLOWER_DOWN_DEG;
       }
 
       MotorEx IMotorF = new MotorEx();

@@ -41,6 +41,7 @@ import java.util.Locale;
  *                               sideways around the truss legs. Not active while the ball chaser drives. Settings: ObstacleAvoidanceTuning
  *   RIGHT BUMPER                intake                     LEFT BUMPER   shoot (held until the fire gate says FIRE, as Shot Tuner)
  *   Y                           targeting start / stop     B             flower / descorer up-down
+ *   A                           one-shot flower jiggle (only while the flower is down)
  *   D-pad UP / DOWN             shooter rpm up / down (ShotControlTuning.rpmScale +- CompetitionTuning.RPM_SCALE_STEP)
  *   D-pad RIGHT / LEFT          hood angle up / down (ShotControlTuning.hoodTrimDeg +- CompetitionTuning.HOOD_STEP_DEG)
  *   START                       save the shot tune (rpm scale, hood trim, ...) to the hub
@@ -253,6 +254,10 @@ public class CompetitionTele extends OpModeEX {
         if (!lastGamepad1.b && currentGamepad1.b) {
             IntakeHardware.Flower = !IntakeHardware.Flower;
             status = "flower " + (IntakeHardware.Flower ? "UP" : "DOWN");
+        }
+        if (!lastGamepad1.a && currentGamepad1.a) {
+            IntakeHardware.requestFlowerJiggle();
+            status = IntakeHardware.Flower ? "flower jiggle" : "flower is up";
         }
         if (!lastGamepad1.start && currentGamepad1.start) status = ShotControlTuning.saveAll();
 
