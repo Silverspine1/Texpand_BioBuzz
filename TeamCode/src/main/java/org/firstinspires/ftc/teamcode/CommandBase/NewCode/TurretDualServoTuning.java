@@ -74,8 +74,10 @@ public class TurretDualServoTuning {
      * Learn the constant offset and speed lag between the command and the shaft from the encoder, and send the servos
      * the command that cancels them (see DualServoController.learnBias). Zero-trim hint: the logs show the shaft ~10 deg
      * below the command; the controller now learns that itself.
+     * OFF since 2026-12-31: it took the servos' normal delay on the first aim for an offset, ran to its limit and left the
+     * turret about 18 deg past the target (red's aim landed on the blue goal).
      */
-    public static boolean learnBias = true;
+    public static boolean learnBias = false;
     /**
      * Stick-slip control: ease the allowed command lead down while the shaft is stuck (sat still with the command 20-30
      * deg ahead, then surged and skipped a gear), raise it slowly, cut it when the shaft surges.

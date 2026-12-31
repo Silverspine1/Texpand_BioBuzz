@@ -89,7 +89,10 @@ public class DualServoController {
         return leashDyn < 0 ? leash : leashDyn;
     }
     public double biasTimeSeconds = 12;
-    public double biasMax = 40;
+    public double biasMax = 15;
+    /** The offset is learned only after shaft and command have moved at the same speed for this long (s). */
+    public double biasSteadySeconds = 0.3;
+    private double steadyTime;
     /** Shaft lag per deg/s of travel used until the data separates it from the offset (negative: trails the command). */
     public double biasLagDefault = -0.07;
     private double bMx, bMy, bMxx, bMxy, bN;
@@ -133,6 +136,8 @@ public class DualServoController {
     private double velocity;
     private double rateScale = 1.0;
     private double deadLag;
+    /** Once the command stops while the encoder is dead, the assumed lag of the shaft fades out with this time constant (s). */
+    public double lagFadeSeconds = 0.15;
     private final boolean[] hasLast = new boolean[2];
     private final double[] lastPos = new double[2];
     /** Biggest change of one servo's command between two loops while it stays on (shaft deg). */
@@ -291,6 +296,9 @@ public class DualServoController {
         double before = actual;
         if (!learnModel) {
             if (lone()) blindLoneSecs += dt;
+            // The shaft only trails a moving command. Kept at rest, the lag left the estimate up to `leash` short for good: the
+            // encoder's servo stayed off, and on the next move it came back at the wrong end and dragged the shaft a whole turn.
+            if (Math.abs(cmdVel) < 0.3 * vAtLoss) deadLag *= Math.exp(-dt / lagFadeSeconds);
             actual = cmd - deadLag;
         } else {
             double gap = cmd - actual;
@@ -479,10 +487,11 @@ public class DualServoController {
         // servos then pulled flat out: the 'very fast' catch-up), or behind a shaft that had got ahead (the servos held
         // it back: the pause). Never shifted past the target.
         // Learn the plant: (shaft - command sent) = bias + biasK * travel speed, from loops where the encoder is alive.
-        if (learnBias && sentValid && !dead && stepping && now - lastEventTime > 0.3) {
+        steadyTime = Math.abs(velocity - cmdVel) < 25 ? steadyTime + dt : 0;
+        if (learnBias && sentValid && !dead && stepping && now - lastEventTime > 0.3 && steadyTime > biasSteadySeconds) {
             double y = actual - sentPrev, x = cmdVel;
             bN += 1;
-            double a = Math.max(dt / biasTimeSeconds, 1.0 / bN);
+            double a = Math.max(dt / biasTimeSeconds, 1.0 / (bN + 15));
             bMx += a * (x - bMx);
             bMy += a * (y - bMy);
             bMxx += a * (x * x - bMxx);
