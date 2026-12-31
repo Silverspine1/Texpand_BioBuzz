@@ -8,6 +8,7 @@ import com.qualcomm.robotcore.hardware.Servo;
 import com.qualcomm.robotcore.hardware.VoltageSensor;
 import com.qualcomm.robotcore.util.ElapsedTime;
 
+import org.firstinspires.ftc.teamcode.CommandBase.NewCode.AutoHandoff;
 import org.firstinspires.ftc.teamcode.CommandBase.NewCode.ShooterTuning;
 import org.firstinspires.ftc.teamcode.CommandBase.NewCode.ShotControlTuning;
 import org.firstinspires.ftc.teamcode.CommandBase.NewCode.subsystems.Drive.Localisation.Odometry;
@@ -130,7 +131,7 @@ public class ShooterController extends SubSystem {
         // The two turret servos in set-position mode. Needs the calibration from the 'Turret Dual Servo Test' OpMode.
         // At init both servos are driven to the mounting position: the turret goes to its middle (angle 0).
         turretController = new DualServoTurret();
-        turretController.init(getOpMode().hardwareMap, encoder);
+        turretController.init(getOpMode().hardwareMap, encoder, AutoHandoff.turret());
         turretTuneSource = turretController.status();
 
         applyTuning();
@@ -138,6 +139,7 @@ public class ShooterController extends SubSystem {
         zeroTurretAtStart();
 
         ShotControlTuning.load();
+        AutoHandoff.dropStaleAlliance();
         applyMotorDirection();
         try {
             battery = getOpMode().hardwareMap.voltageSensor.iterator().next();
@@ -188,6 +190,14 @@ public class ShooterController extends SubSystem {
         }
     }
 
+    public DualServoTurret.Snapshot turretSnapshot() {
+        return turretController == null ? null : turretController.snapshot();
+    }
+
+    public String turretStatus() {
+        return turretController == null ? "not initialised" : turretController.status();
+    }
+
     /**
      * The turret is ASSUMED to point exactly straight forward when the program starts (ShooterTuning.assumeTurretForwardAtStart,
      * default true): zero the encoder where it is and ignore any saved turretZeroOffsetDeg. Called at init() and again at PLAY
@@ -195,7 +205,8 @@ public class ShooterController extends SubSystem {
      */
     public void zeroTurretAtStart() {
         if (!ShooterTuning.assumeTurretForwardAtStart || encoder == null) return;
-        zeroTurretHere();
+        if (turretController != null && turretController.resumed()) ShooterTuning.turretZeroOffsetDeg = 0.0;   // angle known from the auto
+        else zeroTurretHere();
         if (turretController != null) turretController.stop();
     }
 

@@ -124,6 +124,7 @@ public class ShotTuner extends OpModeEX {
         if (!shooterController.reduced.hasModel()) shooterController.loadReducedModel();
         shooterController.targeting = true;
         shooterController.turretDebugMode = TurretDebugMode.OFF;
+        if (AutoHandoff.available()) ShotControlTuning.blueAlliance = AutoHandoff.startPoseIsBlue();   // starts from the start pose, not the auto's
         odometry.setPose(ShooterTuning.startXcm, ShooterTuning.startYcm, ShooterTuning.startHeadingDeg);
         openLog();
         say("Shot Tuner ready. " + shooterController.reducedStatus);

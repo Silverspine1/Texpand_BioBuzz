@@ -1,10 +1,12 @@
 package org.firstinspires.ftc.teamcode.CommandBase;
 
 import com.qualcomm.hardware.lynx.LynxModule;
+import com.qualcomm.robotcore.eventloop.opmode.Autonomous;
 import com.qualcomm.robotcore.eventloop.opmode.OpMode;
 import com.qualcomm.robotcore.hardware.Gamepad;
 import com.qualcomm.robotcore.util.ElapsedTime;
 
+import org.firstinspires.ftc.teamcode.CommandBase.NewCode.AutoHandoff;
 import org.firstinspires.ftc.teamcode.CommandBase.NewCode.subsystems.Drive.Drivebase.DriveBase;
 import org.firstinspires.ftc.teamcode.CommandBase.NewCode.subsystems.Intake.Transfer;
 import org.firstinspires.ftc.teamcode.CommandBase.NewCode.subsystems.Intake.intakeHardware_doubleBot;
@@ -84,12 +86,21 @@ public abstract class OpModeEX extends OpMode {
         } catch (Throwable ignored) {
         }
         LoopLog.begin(getClass().getSimpleName(), profiler, txInfo);   // appends to /sdcard/FIRST/logs/loop_log.csv
+        AutoHandoff.begin(isAuto());
         scheduler.init();
         initEX();
     }
 
+    private boolean played;
+
+    private boolean isAuto() {
+        return getClass().isAnnotationPresent(Autonomous.class);
+    }
+
     @Override
     public void start() {
+        played = true;
+        if (!isAuto()) AutoHandoff.used();
         shooterController.zeroTurretAtStart();   // the turret is assumed to point exactly forward at PLAY
         autoTime.reset();
         super.start();
@@ -142,6 +153,7 @@ public abstract class OpModeEX extends OpMode {
      */
     @Override
     public void stop() {
+        if (played && isAuto()) AutoHandoff.record(odometry, shooterController);
         odometry.stopReader();
         LoopLog.end();
         PathLog.stop();

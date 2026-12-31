@@ -45,7 +45,8 @@ import java.util.Locale;
  *   D-pad UP / DOWN             shooter rpm up / down (ShotControlTuning.rpmScale +- CompetitionTuning.RPM_SCALE_STEP)
  *   D-pad RIGHT / LEFT          hood angle up / down (ShotControlTuning.hoodTrimDeg +- CompetitionTuning.HOOD_STEP_DEG)
  *   START                       save the shot tune (rpm scale, hood trim, ...) to the hub
- * gamepad2 (INIT only)          RIGHT BUMPER alliance red / blue, RIGHT STICK BUTTON goal side (as Shot Tuner)
+ * gamepad2 (INIT only)          X = carry on from the auto's final pose and alliance / use the saved start pose (see AutoHandoff),
+ *                               RIGHT BUMPER alliance red / blue, RIGHT STICK BUTTON goal side (as Shot Tuner)
  * </pre>
  * The camera is the one mounted on the FRONT of the robot (optimizer mount BACK = robot x +214 mm); the chaser leads with the front intake
  * (CompetitionTuning.COLLECT_FRONT_INTAKE). Vision settings: VisionConfig; chaser: VisionSubsystem; this OpMode: CompetitionTuning (Dashboard).
@@ -64,7 +65,9 @@ public class CompetitionTele extends OpModeEX {
     private long lastFedFrame = Long.MIN_VALUE;
     private boolean collectHeld;
     private boolean intakeWasFull;
-    private boolean initAllianceLatch, initSideLatch;
+    private boolean initAllianceLatch, initSideLatch, initPoseLatch;
+    /** An auto ran just before this program / its final pose is the one in use. */
+    private boolean autoOffered, fromAuto;
     private String status = "";
     private boolean resetDoneThisHold;
     private final FieldDrive fieldDrive = new FieldDrive();
@@ -91,6 +94,18 @@ public class CompetitionTele extends OpModeEX {
         if (gamepad2.right_stick_button && !initSideLatch) ShotControlTuning.cycleGoalSide();
         initSideLatch = gamepad2.right_stick_button;
         put("ALLIANCE", (ShotControlTuning.blueAlliance ? "BLUE" : "RED") + "  (gamepad2 RIGHT BUMPER switches it here)");
+        if (autoOffered && gamepad2.x && !initPoseLatch) {
+            fromAuto = !fromAuto;
+            applyInitPose();
+        }
+        initPoseLatch = gamepad2.x;
+        put("STARTING FROM", fromAuto ? "WHERE THE AUTO FINISHED  (robot moved since? gamepad2 X = use the start pose)"
+                : "the saved START POSE" + (autoOffered ? "  (gamepad2 X = where the auto finished)" : "  (no auto to carry on from)"));
+        if (!fromAuto && AutoHandoff.startPoseIsBlue() != ShotControlTuning.blueAlliance) {
+            put("!!! CHECK ALLIANCE", "the start pose is in the " + (AutoHandoff.startPoseIsBlue() ? "BLUE" : "RED") + " half but the alliance is "
+                    + (ShotControlTuning.blueAlliance ? "BLUE" : "RED"));
+        }
+        put("turret", shooterController.turretStatus());
         put("pose (team frame)", f("X %.0f cm, Y %.0f cm, heading %.0f deg   pinpoint %s%s", odometry.X(), odometry.Y(), odometry.Heading(),
                 odometry.pinpointStatus(), odometry.isPosePending() ? "   !!! start pose NOT written yet" : ""));
         put("start pose", f("X %.0f, Y %.0f cm, heading %.0f deg  (ShooterTuning)", ShooterTuning.startXcm, ShooterTuning.startYcm, ShooterTuning.startHeadingDeg));
@@ -105,7 +120,8 @@ public class CompetitionTele extends OpModeEX {
         if (!shooterController.reduced.hasModel()) shooterController.loadReducedModel();
         shooterController.targeting = false;       // Y starts it
         shooterController.turretDebugMode = TurretDebugMode.OFF;
-        odometry.setPose(ShooterTuning.startXcm, ShooterTuning.startYcm, ShooterTuning.startHeadingDeg);
+        autoOffered = fromAuto = AutoHandoff.available();
+        applyInitPose();
         try {
             rig = new VisionRig();
             rig.start(hardwareMap);
@@ -118,6 +134,15 @@ public class CompetitionTele extends OpModeEX {
             visionError = "vision NOT running (" + t + ")";
         }
         telemetry.addLine("Competition TeleOp ready. " + shooterController.reducedStatus);
+    }
+
+    private void applyInitPose() {
+        if (fromAuto) {
+            AutoHandoff.applyPose(odometry);
+        } else {
+            if (autoOffered) ShotControlTuning.blueAlliance = AutoHandoff.startPoseIsBlue();
+            odometry.setPose(ShooterTuning.startXcm, ShooterTuning.startYcm, ShooterTuning.startHeadingDeg);
+        }
     }
 
     /** Is the floor point (team frame) inside the camera's view from this pose? (for balls the map expected to see but did not) */

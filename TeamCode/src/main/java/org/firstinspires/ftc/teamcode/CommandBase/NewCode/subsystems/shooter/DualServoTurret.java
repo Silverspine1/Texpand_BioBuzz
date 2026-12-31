@@ -73,7 +73,39 @@ public class DualServoTurret {
 
     // ---- setup -------------------------------------------------------------------------------------------
 
+    /** Where the turret was when the previous program stopped (see {@link #snapshot()}). */
+    public static final class Snapshot {
+        double turretDeg, r0;
+        final double[] zeroCorr = new double[2];
+    }
+
+    /** The turret's present state, for the next program; null when the position is not known. */
+    public Snapshot snapshot() {
+        if (!started || !calibrated || startupFault) return null;
+        Snapshot s = new Snapshot();
+        s.turretDeg = turretAngle;
+        s.r0 = r0;
+        s.zeroCorr[0] = zeroCorr[0];
+        s.zeroCorr[1] = zeroCorr[1];
+        return s;
+    }
+
+    private boolean resumed;
+
+    /** True when init() carried on from a snapshot: the angle is already known, so it must not be zeroed at PLAY. */
+    public boolean resumed() {
+        return resumed;
+    }
+
     public void init(HardwareMap hw, AxonEncoder enc) {
+        init(hw, enc, null);
+    }
+
+    /**
+     * @param previous where the turret was left, or null. The shaft turns more than twice per turret turn, so centring a turret
+     *                 left far round can end a whole shaft turn out; with a snapshot it is held where it is instead.
+     */
+    public void init(HardwareMap hw, AxonEncoder enc, Snapshot previous) {
         encoder = enc;
         servos[0] = hw.get(ServoImplEx.class, "turretServo1");
         servos[1] = hw.get(ServoImplEx.class, "turretServo2");
@@ -88,6 +120,10 @@ public class DualServoTurret {
         // Staged start: the encoder's servo goes to the mounting position ALONE, the shaft is read, and the other servo is only
         // brought in once the shaft is where that servo's own mounting position would put it. Both servos at once, when the
         // shaft is not where they both expect it, make them pull against each other (they turn opposite ways and skip).
+        if (previous != null && resume(hw, previous)) {
+            started = true;
+            return;
+        }
         startupCheck(hw);
         applyTuning();
         // Any position command powers the servo port (and so the encoder). The mounting position puts the turret at its middle.
@@ -158,6 +194,75 @@ public class DualServoTurret {
             last = r;
         }
         return Double.isNaN(last) ? Double.NaN : last;
+    }
+
+    /** A first reading further than this (shaft deg) from the snapshot means the turret was turned by hand. */
+    private static final double RESUME_MAX_DEG = 45;
+    /** Closer than this (shaft deg) to an end of its range, the encoder's servo is not used to hold the shaft. */
+    private static final double RESUME_END_DEG = 15;
+
+    /** The position that holds servo i at a shaft angle (its nearest end inside the dead zone). */
+    private double holdPos(int i, double raw) {
+        double u = DualServoWrap.wrap360(wrap.dir[i] * (raw - wrap.rawZero[i]));
+        if (u > (wrap.range[i] + 360) / 2) u = 0;
+        return Math.min(u, wrap.range[i]) / wrap.range[i];
+    }
+
+    /** Hold the turret where the snapshot says it is, if the encoder agrees. false = centre it as usual. */
+    private boolean resume(HardwareMap hw, Snapshot s) {
+        int ci = carrierIndex();
+        java.util.List<com.qualcomm.hardware.lynx.LynxModule> hubs = hw.getAll(com.qualcomm.hardware.lynx.LynxModule.class);
+        if (!calibrated || ci < 0 || hubs == null) return false;
+        zeroCorr[0] = s.zeroCorr[0];
+        zeroCorr[1] = s.zeroCorr[1];
+        applyTuning();
+        double expected = s.r0 + AxonEncoder.TURRET_DIRECTION * s.turretDeg * encoder.getGearRatio();
+        double[] pos = {holdPos(0, expected), holdPos(1, expected)};
+        // Near its dead zone the encoder's servo could go round the long way: the other servo holds the shaft then, and the encoder's
+        // servo is only powered for a moment, to check the reading.
+        boolean nearEnd = Math.min(pos[ci], 1 - pos[ci]) * wrap.range[ci] < RESUME_END_DEG;
+        setServos(ci == 0 || nearEnd, pos[0], ci == 1 || nearEnd, pos[1]);
+        double first = firstReading(hubs);
+        double rc = Double.isNaN(first) || Math.abs(wrap180(first - expected)) > RESUME_MAX_DEG ? Double.NaN
+                : nearEnd ? first : settleReading(hubs, 2.0);
+        if (Double.isNaN(rc) || Math.abs(wrap180(rc - expected)) > RESUME_MAX_DEG) {
+            zeroCorr[0] = zeroCorr[1] = 0;
+            applyTuning();
+            return false;
+        }
+        double turret = s.turretDeg + AxonEncoder.TURRET_DIRECTION * wrap180(rc - expected) / encoder.getGearRatio();
+        ctl.start(now, rc);
+        if (nearEnd) setServos(ci != 0, pos[0], ci != 1, pos[1]);
+        r0 = rc - AxonEncoder.TURRET_DIRECTION * turret * encoder.getGearRatio();
+        resumed = true;
+        publish();
+        status += String.format(Locale.US, " | carried on from the auto at %.0f deg", turret);
+        return true;
+    }
+
+    /** The first believable encoder reading after its servo is powered, before the servo has moved the shaft far; NaN if none. */
+    private double firstReading(java.util.List<com.qualcomm.hardware.lynx.LynxModule> hubs) {
+        long t0 = System.nanoTime();
+        double last = Double.NaN, low = Double.NaN;
+        while ((System.nanoTime() - t0) / 1e9 < 0.3) {
+            try {
+                Thread.sleep(5);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return Double.NaN;
+            }
+            for (com.qualcomm.hardware.lynx.LynxModule h : hubs) h.clearBulkCache();
+            double v = encoder.getVoltage(), r = encoder.getRawDegrees();
+            if (v < 0.05) {
+                low = r;
+                last = Double.NaN;
+                continue;
+            }
+            low = Double.NaN;
+            if (!Double.isNaN(last) && Math.abs(wrap180(r - last)) < 12) return last;
+            last = r;
+        }
+        return low;      // powered for 0.3 s and still about 0 V: the shaft is at the encoder's 0 / 360 wrap
     }
 
     private void startupCheck(HardwareMap hw) {
