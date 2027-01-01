@@ -35,8 +35,8 @@ public final class ReducedShotModel {
     /** Default file names in /sdcard/FIRST/settings/ (the model name is configurable: ShotControlTuning.modelFile). */
     public static final String MODEL_FILE = "robot_model_red_audience.json";
     /** Recommended model (review R4: aim table with P(stay in cell), bearing calibration folded into occ.f). The robot loads
-     *  {@code ShooterController.BUILT_IN_MODEL} from the app assets (currently r14: the regos shooter, exit angle, speed and hood from the 2026-12-30 field tune). */
-    public static final String MODEL_FILE_R4 = "robot_model_red_audience_r14.json";
+     *  {@code ShooterController.BUILT_IN_MODEL} from the app assets (currently r15: the regos shooter, exit angle, speed and hood from the 2026-12-31 field tune). */
+    public static final String MODEL_FILE_R4 = "robot_model_red_audience_r15.json";
     public static final String FIELD_TUNE_FILE = "under_shooter_field_tune.json";
 
     // ---- constants --------------------------------------------------------------------------------------------

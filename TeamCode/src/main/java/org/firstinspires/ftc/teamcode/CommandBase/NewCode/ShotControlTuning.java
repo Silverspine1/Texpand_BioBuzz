@@ -13,7 +13,7 @@ import java.util.Properties;
  * The only shot command source (the old Shotplanner is deleted).
  * Edit live in FTC Dashboard; gamepad2 START in Test_tele saves to {@code /sdcard/FIRST/settings/shot_control.properties}.
  *
- * <p>Model: ONE file, {@code robot_model_red_audience_r14.json}, built into the app (TeamCode/src/main/assets/). Nothing on the
+ * <p>Model: ONE file, {@code robot_model_red_audience_r15.json}, built into the app (TeamCode/src/main/assets/). Nothing on the
  * hub overrides it (no /sdcard model, no field-tune export); to change the model replace that asset and rebuild.
  */
 @Config
@@ -63,7 +63,7 @@ public class ShotControlTuning {
     // X, i.e. toward the turret pivot's side of the hive). Measured 2026-12-07: the robot hit only when the goal was moved 8 cm
     // inward, +8 trim on one side and -8 on the other. Applied to both cells and both alliances. Keep goalTrimXcm at 0 with this.
     public static double goalInsetCm = 8.0;
-    public static double goalTrimXcm = 8.0;    // the 2026-12-30 regos tune (r14) was shot with inset 8 AND trim 8: change one and the ranges shift
+    public static double goalTrimXcm = 8.0;    // the 2026-12-31 regos tune (r15) was shot with inset 8 AND trim 8: change one and the ranges shift
     public static double goalTrimYcm = 0.0;
     // gamepad2 D-pad: UP / DOWN = goal X +- step (away from / toward the audience wall), RIGHT / LEFT = goal Y +- step (toward blue /
     // toward red). LEFT TRIGGER held = the coarse step. BACK = trim back to 0.
@@ -121,7 +121,7 @@ public class ShotControlTuning {
     // Dashboard only (no buttons any more). rpmScale: real wheel rpm = model rpm x rpmScale (1.0 = the contact sim as built).
     // angleOffsetDeg: the real exit angle minus the model's [deg]. Both were tuned on the wrong goal position before 2026-11-02, so
     // an older saved file does not restore them (settings version 3).
-    public static double rpmScale = 0.945;   // the r14 model (regos shooter, tuned 2026-12-30) is built for this value
+    public static double rpmScale = 0.945;   // the r15 model (regos shooter, tuned 2026-12-31) is built for this value
     public static double angleOffsetDeg = 0.0;
     // Turret angle gain: the commanded turret angle is multiplied by this (1.0 = off); only for a turret that turns less than its encoder says.
     public static double turretScale = 1.0;
@@ -144,7 +144,7 @@ public class ShotControlTuning {
     // TOP = the hood at hoodMaxDeg (steepest, near shots).  ESTIMATE for the NEW hood (2026-11-23): the old lower-stop reading 0.182
     // plus the old servo scale (0.036 per 6.3 hood deg) over the new 24.7 deg travel.  MEASURE both with the hood debug mode
     // (gamepad2 Y: D-pad moves the servo, jog until the hood touches each stop) before trusting any shot.
-    public static double hoodBottomPos = 0.282;   // what the robot ran in the 2026-12-30 regos tune (from its logged servo positions, top 0.1); r14 needs it
+    public static double hoodBottomPos = 0.334;   // what the robot ran in the 2026-12-31 regos tune (from its logged servo positions, top 0.1); r15 needs it: change it and every tuned hood angle moves
     public static double hoodTopPos = 0.1;
     // HOOD DEBUG (gamepad2 Y toggles it, Shot Tuner and Test_tele; works like Deez): the hood servo gets hoodDebugPos, the
     // targeting no longer moves the hood. D-pad UP / DOWN = +/- 0.001, D-pad RIGHT = hoodTopPos, D-pad LEFT = hoodBottomPos.
